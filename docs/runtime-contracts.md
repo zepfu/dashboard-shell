@@ -583,10 +583,11 @@ exact obsolete schedule names
 `dashboard_shell_provider_latency_health_5m_refresh`,
 `dashboard_shell_provider_latency_health_5m_analyze`). It does not use a
 `dashboard_shell_%` wildcard, so unrelated `dashboard_shell_*` jobs cannot be
-removed. It then creates any missing stable `aawm_*` jobs and alters each
-existing stable job to the intended schedule/command/active state. Existing job
-24 `aawm_rate_limit_intervals_refresh` is preserved rather than replaced. After
-creating any missing stable jobs (and before `cron.alter_job`), the script
+removed. It creates any missing stable `aawm_*` jobs and updates the schedule
+and command on existing jobs, keeping their job IDs. Reapplying the script
+preserves the active flag on each existing refresh job, including operator
+holds, and activates the analyze jobs. After creating any missing stable jobs
+(and before `cron.alter_job`), the script
 enumerates the four expected stable names as a `VALUES` set, `LEFT JOIN`s
 `cron.job`, and raises if any expected name has a count other than exactly one
 (including missing zero-count jobs).
