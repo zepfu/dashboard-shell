@@ -49,6 +49,15 @@ function extractAlterJobNames(source: string): string[] {
   return names
 }
 
+function extractAlterJobArguments(source: string, name: string): string {
+  const re =
+    /cron\.alter_job\(([\s\S]*?)\)\s*FROM\s+cron\.job\s*WHERE\s+jobname\s*=\s*'([^']+)'/g
+  for (const match of source.matchAll(re)) {
+    if (match[2] === name) return match[1]!
+  }
+  return ''
+}
+
 function extractInvariantExpectedNames(source: string): string[] {
   const block = source.match(
     /FROM\s*\(\s*VALUES\s*((?:\('[^']+'\),?\s*)+)\)\s*AS expected\(expected_name\)\s*LEFT JOIN cron\.job/s
@@ -134,6 +143,25 @@ describe('configure-dashboard-refresh-cron source contract', () => {
       /cron\.alter_job\(\s*jobid,\s*schedule => '1,11,21,31,41,51 \* \* \* \*',\s*command => \$cmd\$([\s\S]*?)\$cmd\$/s
     )
     expect(refreshAlter?.[1]?.trim()).toBe(RATE_LIMIT_REFRESH_COMMAND)
+  })
+
+  test('preserves existing refresh active states while activating analyze jobs', () => {
+    const refreshNames = STABLE_JOB_NAMES.filter((name) =>
+      name.endsWith('_refresh')
+    )
+    for (const name of refreshNames) {
+      const args = extractAlterJobArguments(sql, name)
+      expect(args).toContain('schedule =>')
+      expect(args).toContain('command =>')
+      expect(args).not.toMatch(/\bactive\s*=>/)
+    }
+
+    const analyzeNames = STABLE_JOB_NAMES.filter((name) =>
+      name.endsWith('_analyze')
+    )
+    for (const name of analyzeNames) {
+      expect(extractAlterJobArguments(sql, name)).toMatch(/active\s*=>\s*true/)
+    }
   })
 
   test('unschedules only the four exact obsolete dashboard_shell_* names (no wildcard)', () => {

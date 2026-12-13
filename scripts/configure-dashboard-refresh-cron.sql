@@ -155,8 +155,7 @@ $$;
 SELECT cron.alter_job(
   jobid,
   schedule => '1,11,21,31,41,51 * * * *',
-  command => $cmd$SELECT public.dashboard_shell_maintain_materialized_view('rate_limit_intervals', 'refresh')$cmd$,
-  active => true
+  command => $cmd$SELECT public.dashboard_shell_maintain_materialized_view('rate_limit_intervals', 'refresh')$cmd$
 )
 FROM cron.job
 WHERE jobname = 'aawm_rate_limit_intervals_refresh';
@@ -173,8 +172,7 @@ WHERE jobname = 'aawm_rate_limit_intervals_analyze';
 SELECT cron.alter_job(
   jobid,
   schedule => '6,26,46 * * * *',
-  command => $cmd$SELECT public.dashboard_shell_maintain_materialized_view('provider_latency_health_5m', 'refresh')$cmd$,
-  active => true
+  command => $cmd$SELECT public.dashboard_shell_maintain_materialized_view('provider_latency_health_5m', 'refresh')$cmd$
 )
 FROM cron.job
 WHERE jobname = 'aawm_provider_latency_health_5m_refresh';
