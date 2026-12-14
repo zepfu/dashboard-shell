@@ -1,11 +1,33 @@
--- Isolated PostgreSQL fixture candidate only. This creates a session-local
--- view over pg_temp fixture tables; it is not a production migration or refresh.
+-- psql build script: create a new source view and populated shadow MV in
+-- explicitly selected schemas. It never replaces, renames, or drops the
+-- canonical provider_latency_health_5m relation and never changes cron.
+-- Populate both identifiers explicitly, for example:
+--   psql -v source_schema=public -v shadow_schema=public -f this-file.sql
+-- This only creates *_source_candidate and *_shadow relations; live execution
+-- still requires the operator-governed maintenance procedure.
+-- Session-history scan savings require the separately prepared covering index
+-- in create-provider-health-history-index.sql; the query alone is not proof.
+\set ON_ERROR_STOP on
+\if :{?source_schema}
+\else
+  \echo 'required psql variable is missing: source_schema'
+  \quit 3
+\endif
+\if :{?shadow_schema}
+\else
+  \echo 'required psql variable is missing: shadow_schema'
+  \quit 3
+\endif
+\echo Creating only *_source_candidate and *_shadow relations; canonical relation and cron are untouched.
+
+BEGIN;
+
 -- Based on pg_get_viewdef captured in
 -- .analysis/d1-517-live/live-view-metadata.txt at baseline 3a838bbf.
 -- Changes from the captured definition:
 --   * share one provider/bucket aggregate across provider and control outputs;
 --   * compute upstream p50/p95/p99 from one ordered-set percentile input.
-CREATE OR REPLACE TEMP VIEW dashboard_shell_provider_latency_health_candidate AS
+CREATE VIEW :"shadow_schema".provider_latency_health_5m_source_candidate AS
 WITH params AS (
   SELECT
     now() - '14 days'::interval AS from_ts,
@@ -37,7 +59,7 @@ WITH params AS (
     count(*) FILTER (WHERE sh.llm_upstream_elapsed_ms IS NULL) AS missing_upstream_latency,
     min(COALESCE(sh.start_time, sh.created_at)) AS request_period_start,
     max(COALESCE(sh.end_time, sh.created_at)) AS request_period_end
-  FROM pg_temp.session_history sh
+  FROM :"source_schema".session_history sh
   CROSS JOIN params
   WHERE COALESCE(sh.start_time, sh.created_at) >= params.from_ts
     AND sh.provider = ANY (ARRAY[
@@ -69,7 +91,7 @@ WITH params AS (
     count(*) FILTER (WHERE peo.error_class = 'auth_failed'::text) AS auth_failed_events,
     count(*) FILTER (WHERE peo.error_class = 'adapter_error'::text) AS adapter_error_events,
     min(peo.expected_reset_at) FILTER (WHERE peo.expected_reset_at IS NOT NULL) AS next_error_expected_reset_at
-  FROM pg_temp.provider_error_observations peo
+  FROM :"source_schema".provider_error_observations peo
   CROSS JOIN params
   WHERE peo.observed_at >= params.from_ts
   GROUP BY date_bin(params.bucket_width, peo.observed_at, params.bucket_origin), peo.provider, peo.model
@@ -95,7 +117,7 @@ WITH params AS (
     string_agg(DISTINCT pso.endpoint_key, ', '::text ORDER BY pso.endpoint_key) AS probed_endpoints,
     string_agg(DISTINCT pso.error_class, ', '::text ORDER BY pso.error_class)
       FILTER (WHERE pso.error_class IS NOT NULL) AS status_error_classes
-  FROM pg_temp.provider_status_observations pso
+  FROM :"source_schema".provider_status_observations pso
   CROSS JOIN params
   WHERE pso.observed_at >= params.from_ts
   GROUP BY date_bin(params.bucket_width, pso.observed_at, params.bucket_origin), pso.provider
@@ -191,3 +213,19 @@ LEFT JOIN status_probes sp
 LEFT JOIN control_probes cp
   ON cp.bucket_start = k.bucket_start
   AND cp.environment = k.environment;
+
+CREATE MATERIALIZED VIEW :"shadow_schema".provider_latency_health_5m_shadow AS
+SELECT *
+FROM :"shadow_schema".provider_latency_health_5m_source_candidate
+WITH DATA;
+
+CREATE INDEX provider_latency_health_5m_shadow_model_time_idx
+  ON :"shadow_schema".provider_latency_health_5m_shadow USING btree (provider, model, bucket_start DESC);
+
+CREATE INDEX provider_latency_health_5m_shadow_provider_time_idx
+  ON :"shadow_schema".provider_latency_health_5m_shadow USING btree (provider, bucket_start DESC);
+
+CREATE UNIQUE INDEX provider_latency_health_5m_shadow_unique_idx
+  ON :"shadow_schema".provider_latency_health_5m_shadow USING btree (bucket_start, provider, model, model_group) NULLS NOT DISTINCT;
+
+COMMIT;

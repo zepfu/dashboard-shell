@@ -1,19 +1,32 @@
 -- Run only in the disposable PostgreSQL 18 fixture database:
 -- psql -X -v ON_ERROR_STOP=1 -f scripts/verify-provider-latency-health.sql
--- All source relations and views below are temporary; no production relation is read.
+-- Creates/drops only the d1517_health_fixture schema in that database.
 \set ON_ERROR_STOP on
-BEGIN;
-SET LOCAL statement_timeout = '30s';
-SET LOCAL lock_timeout = '1s';
+SET statement_timeout = '60s';
+SET lock_timeout = '1s';
+SET work_mem = '16MB';
+SET random_page_cost = 1.1;
+SET effective_cache_size = '8GB';
+SET effective_io_concurrency = 200;
 
 SELECT version();
+
+DO $$
+BEGIN
+  IF to_regnamespace('d1517_health_fixture') IS NOT NULL THEN
+    RAISE EXCEPTION 'd1517_health_fixture already exists; inspect it before cleanup';
+  END IF;
+END
+$$;
+
+CREATE SCHEMA d1517_health_fixture;
 
 CREATE TEMP TABLE fixture_clock AS
 SELECT
   date_bin('00:05:00'::interval, now(), '2000-01-01 00:00:00+00'::timestamptz) AS bucket_start,
   now() - '14 days'::interval AS cutoff;
 
-CREATE TEMP TABLE session_history (
+CREATE TABLE d1517_health_fixture.session_history (
   created_at timestamptz NOT NULL,
   start_time timestamptz,
   end_time timestamptz,
@@ -25,7 +38,7 @@ CREATE TEMP TABLE session_history (
   litellm_processing_ms double precision
 );
 
-INSERT INTO session_history (
+INSERT INTO d1517_health_fixture.session_history (
   created_at,
   start_time,
   end_time,
@@ -68,7 +81,7 @@ CROSS JOIN LATERAL (VALUES
 
 -- A modest single bucket exercises the three upstream percentile positions
 -- against one common ordered input without approaching live table scale.
-INSERT INTO session_history (
+INSERT INTO d1517_health_fixture.session_history (
   created_at,
   start_time,
   end_time,
@@ -91,7 +104,42 @@ SELECT
   (i / 2.0)::double precision
 FROM generate_series(1, 5000) AS i;
 
-CREATE TEMP TABLE provider_error_observations (
+INSERT INTO d1517_health_fixture.session_history (
+  created_at,
+  start_time,
+  end_time,
+  provider,
+  model,
+  model_group,
+  llm_upstream_elapsed_ms,
+  total_server_elapsed_ms,
+  litellm_processing_ms
+)
+SELECT
+  event_time,
+  CASE WHEN g % 11 = 0 THEN NULL ELSE event_time END,
+  CASE WHEN g % 7 = 0 THEN NULL ELSE event_time + interval '1 second' END,
+  CASE g % 8
+    WHEN 0 THEN 'anthropic'
+    WHEN 1 THEN 'gemini'
+    WHEN 2 THEN 'google'
+    WHEN 3 THEN 'nvidia_nim'
+    WHEN 4 THEN 'openai'
+    WHEN 5 THEN 'openrouter'
+    WHEN 6 THEN 'xai'
+    ELSE 'other'
+  END,
+  'model-' || (g % 8)::text,
+  CASE WHEN g % 3 = 0 THEN '' WHEN g % 3 = 1 THEN 'reasoning' ELSE NULL END,
+  CASE WHEN g % 13 = 0 THEN NULL ELSE (g % 900)::double precision END,
+  CASE WHEN g % 17 = 0 THEN NULL ELSE (g % 1000 + 50)::double precision END,
+  CASE WHEN g % 19 = 0 THEN NULL ELSE (g % 200 + 5)::double precision END
+FROM generate_series(1, 40000) AS series(g)
+CROSS JOIN LATERAL (
+  SELECT now() - (g % 60) * interval '1 day' + (g % 300) * interval '1 second' AS event_time
+) AS timestamps;
+
+CREATE TABLE d1517_health_fixture.provider_error_observations (
   observed_at timestamptz NOT NULL,
   provider text NOT NULL,
   model text,
@@ -99,7 +147,7 @@ CREATE TEMP TABLE provider_error_observations (
   expected_reset_at timestamptz
 );
 
-INSERT INTO provider_error_observations
+INSERT INTO d1517_health_fixture.provider_error_observations
 SELECT v.*
 FROM fixture_clock f
 CROSS JOIN LATERAL (VALUES
@@ -112,7 +160,7 @@ CROSS JOIN LATERAL (VALUES
   (f.cutoff - interval '1 second', 'xai'::text, 'grok-old'::text, 'provider_timeout'::text, NULL::timestamptz)
 ) AS v(observed_at, provider, model, error_class, expected_reset_at);
 
-CREATE TEMP TABLE provider_status_observations (
+CREATE TABLE d1517_health_fixture.provider_status_observations (
   observed_at timestamptz NOT NULL,
   provider text,
   probe_type text,
@@ -124,7 +172,7 @@ CREATE TEMP TABLE provider_status_observations (
   error_class text
 );
 
-INSERT INTO provider_status_observations
+INSERT INTO d1517_health_fixture.provider_status_observations
 SELECT v.*
 FROM fixture_clock f
 CROSS JOIN LATERAL (VALUES
@@ -142,9 +190,9 @@ CROSS JOIN LATERAL (VALUES
   (f.cutoff - interval '1 second', 'xai'::text, 'dns'::text, false, 999::double precision, NULL::double precision, NULL::double precision, 'https://old.example'::text, 'old'::text)
 ) AS v(observed_at, provider, probe_type, success, total_ms, icmp_rtt_avg_ms, packet_loss_pct, endpoint_key, error_class);
 
-ANALYZE session_history;
-ANALYZE provider_error_observations;
-ANALYZE provider_status_observations;
+ANALYZE d1517_health_fixture.session_history;
+ANALYZE d1517_health_fixture.provider_error_observations;
+ANALYZE d1517_health_fixture.provider_status_observations;
 
 CREATE TEMP VIEW dashboard_shell_provider_latency_health_captured AS
 WITH params AS (
@@ -173,7 +221,7 @@ WITH params AS (
     count(*) FILTER (WHERE sh.llm_upstream_elapsed_ms IS NULL) AS missing_upstream_latency,
     min(COALESCE(sh.start_time, sh.created_at)) AS request_period_start,
     max(COALESCE(sh.end_time, sh.created_at)) AS request_period_end
-  FROM session_history sh
+  FROM d1517_health_fixture.session_history sh
   CROSS JOIN params
   WHERE COALESCE(sh.start_time, sh.created_at) >= params.from_ts
     AND sh.provider = ANY (ARRAY[
@@ -205,7 +253,7 @@ WITH params AS (
     count(*) FILTER (WHERE peo.error_class = 'auth_failed'::text) AS auth_failed_events,
     count(*) FILTER (WHERE peo.error_class = 'adapter_error'::text) AS adapter_error_events,
     min(peo.expected_reset_at) FILTER (WHERE peo.expected_reset_at IS NOT NULL) AS next_error_expected_reset_at
-  FROM provider_error_observations peo
+  FROM d1517_health_fixture.provider_error_observations peo
   CROSS JOIN params
   WHERE peo.observed_at >= params.from_ts
   GROUP BY date_bin(params.bucket_width, peo.observed_at, params.bucket_origin), peo.provider, peo.model
@@ -230,7 +278,7 @@ WITH params AS (
     string_agg(DISTINCT pso.endpoint_key, ', '::text ORDER BY pso.endpoint_key) AS probed_endpoints,
     string_agg(DISTINCT pso.error_class, ', '::text ORDER BY pso.error_class)
       FILTER (WHERE pso.error_class IS NOT NULL) AS status_error_classes
-  FROM provider_status_observations pso
+  FROM d1517_health_fixture.provider_status_observations pso
   CROSS JOIN params
   WHERE pso.observed_at >= params.from_ts
     AND pso.provider <> 'control'::text
@@ -245,7 +293,7 @@ WITH params AS (
       FILTER (WHERE pso.probe_type = 'icmp_ping'::text AND pso.packet_loss_pct IS NOT NULL) AS control_packet_loss_pct,
     round((100.0 * count(*) FILTER (WHERE pso.success)::numeric)
       / NULLIF(count(*), 0)::numeric, 2) AS control_probe_success_pct
-  FROM provider_status_observations pso
+  FROM d1517_health_fixture.provider_status_observations pso
   CROSS JOIN params
   WHERE pso.observed_at >= params.from_ts
     AND pso.provider = 'control'::text
@@ -330,18 +378,194 @@ LEFT JOIN control_probes cp
   ON cp.bucket_start = k.bucket_start
   AND cp.environment = k.environment;
 
-\ir provider-latency-health-candidate.sql
+-- Captured SQL plan before the candidate base-table index.
+EXPLAIN (ANALYZE, BUFFERS, SUMMARY)
+SELECT * FROM dashboard_shell_provider_latency_health_captured;
 
-WITH differences AS (
-  (SELECT * FROM dashboard_shell_provider_latency_health_captured
+\set source_schema d1517_health_fixture
+\ir create-provider-health-history-index.sql
+
+VACUUM (ANALYZE) d1517_health_fixture.session_history;
+
+SELECT
+  pg_size_pretty(pg_relation_size('d1517_health_fixture.session_history_provider_health_14d_cover_candidate_idx')) AS candidate_index_size,
+  pg_size_pretty(pg_total_relation_size('d1517_health_fixture.session_history')) AS fixture_source_size;
+
+\set source_schema d1517_health_fixture
+\set shadow_schema d1517_health_fixture
+\ir build-provider-latency-health-shadow.sql
+
+-- This plan must use the bounded fixture index to reduce history heap input.
+EXPLAIN (ANALYZE, BUFFERS, SUMMARY)
+SELECT * FROM d1517_health_fixture.provider_latency_health_5m_source_candidate;
+
+DO $$
+DECLARE
+  captured_count integer;
+  shadow_count integer;
+  column_difference_count integer;
+BEGIN
+  SELECT count(*) INTO captured_count
+  FROM pg_attribute
+  WHERE attrelid = 'pg_temp.dashboard_shell_provider_latency_health_captured'::regclass
+    AND attnum > 0
+    AND NOT attisdropped;
+  SELECT count(*) INTO shadow_count
+  FROM pg_attribute
+  WHERE attrelid = 'd1517_health_fixture.provider_latency_health_5m_shadow'::regclass
+    AND attnum > 0
+    AND NOT attisdropped;
+
+  IF captured_count <> 42 OR shadow_count <> 42 THEN
+    RAISE EXCEPTION 'expected 42 columns; captured %, shadow %', captured_count, shadow_count;
+  END IF;
+
+  SELECT count(*) INTO column_difference_count
+  FROM (
+    (SELECT attnum, attname, format_type(atttypid, atttypmod) AS type_name
+     FROM pg_attribute
+     WHERE attrelid = 'pg_temp.dashboard_shell_provider_latency_health_captured'::regclass
+       AND attnum > 0
+       AND NOT attisdropped
+     EXCEPT ALL
+     SELECT attnum, attname, format_type(atttypid, atttypmod)
+     FROM pg_attribute
+     WHERE attrelid = 'd1517_health_fixture.provider_latency_health_5m_shadow'::regclass
+       AND attnum > 0
+       AND NOT attisdropped)
+    UNION ALL
+    (SELECT attnum, attname, format_type(atttypid, atttypmod)
+     FROM pg_attribute
+     WHERE attrelid = 'd1517_health_fixture.provider_latency_health_5m_shadow'::regclass
+       AND attnum > 0
+       AND NOT attisdropped
+     EXCEPT ALL
+     SELECT attnum, attname, format_type(atttypid, atttypmod)
+     FROM pg_attribute
+     WHERE attrelid = 'pg_temp.dashboard_shell_provider_latency_health_captured'::regclass
+       AND attnum > 0
+       AND NOT attisdropped)
+  ) AS column_differences;
+
+  IF column_difference_count <> 0 THEN
+    RAISE EXCEPTION 'shadow column names or output types differ from the captured contract';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_index
+    WHERE indexrelid = 'd1517_health_fixture.provider_latency_health_5m_shadow_model_time_idx'::regclass
+      AND NOT indisunique
+      AND indpred IS NULL
+      AND indexprs IS NULL
+      AND indnkeyatts = 3
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_index
+    WHERE indexrelid = 'd1517_health_fixture.provider_latency_health_5m_shadow_provider_time_idx'::regclass
+      AND NOT indisunique
+      AND indpred IS NULL
+      AND indexprs IS NULL
+      AND indnkeyatts = 2
+  ) THEN
+    RAISE EXCEPTION 'shadow provider/model read indexes do not match the captured contract';
+  END IF;
+
+  IF (
+    SELECT count(*)
+    FROM pg_index
+    WHERE indrelid = 'd1517_health_fixture.provider_latency_health_5m_shadow'::regclass
+  ) <> 3 THEN
+    RAISE EXCEPTION 'shadow must retain exactly the three captured read indexes';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_index
+    WHERE indexrelid = 'd1517_health_fixture.provider_latency_health_5m_shadow_unique_idx'::regclass
+      AND indisunique
+      AND indnullsnotdistinct
+      AND indpred IS NULL
+      AND indexprs IS NULL
+      AND indnkeyatts = 4
+      AND indnatts = 4
+  ) THEN
+    RAISE EXCEPTION 'shadow unique index does not meet concurrent-refresh contract';
+  END IF;
+
+  RAISE NOTICE '42 shadow column names/types and all three index contracts verified';
+END
+$$;
+
+SELECT pg_get_indexdef(indexrelid) AS shadow_index_definition
+FROM pg_index
+WHERE indrelid = 'd1517_health_fixture.provider_latency_health_5m_shadow'::regclass
+ORDER BY indexrelid::regclass::text;
+
+DO $$
+DECLARE
+  difference_count bigint;
+BEGIN
+  SELECT count(*) INTO difference_count
+  FROM (
+    (SELECT * FROM dashboard_shell_provider_latency_health_captured
    EXCEPT ALL
-   SELECT * FROM dashboard_shell_provider_latency_health_candidate)
-  UNION ALL
-  (SELECT * FROM dashboard_shell_provider_latency_health_candidate
+     SELECT * FROM d1517_health_fixture.provider_latency_health_5m_shadow)
+    UNION ALL
+    (SELECT * FROM d1517_health_fixture.provider_latency_health_5m_shadow
    EXCEPT ALL
-   SELECT * FROM dashboard_shell_provider_latency_health_captured)
+     SELECT * FROM dashboard_shell_provider_latency_health_captured)
+  ) AS differences;
+  IF difference_count <> 0 THEN
+    RAISE EXCEPTION 'captured and populated shadow outputs differ by % rows', difference_count;
+  END IF;
+  RAISE NOTICE 'initial symmetric difference rows: %', difference_count;
+END
+$$;
+
+INSERT INTO d1517_health_fixture.session_history (
+  created_at,
+  start_time,
+  end_time,
+  provider,
+  model,
+  model_group,
+  llm_upstream_elapsed_ms,
+  total_server_elapsed_ms,
+  litellm_processing_ms
 )
-SELECT count(*) AS symmetric_difference_rows FROM differences;
+VALUES (
+  now() - interval '1 day',
+  now() - interval '1 day',
+  now() - interval '1 day' + interval '1 second',
+  'openai',
+  'concurrent-refresh-proof',
+  NULL,
+  123::double precision,
+  145::double precision,
+  22::double precision
+);
+
+DO $$
+DECLARE
+  difference_count bigint;
+BEGIN
+  SELECT count(*) INTO difference_count
+  FROM (
+  (SELECT * FROM dashboard_shell_provider_latency_health_captured
+     EXCEPT ALL
+     SELECT * FROM d1517_health_fixture.provider_latency_health_5m_shadow)
+    UNION ALL
+    (SELECT * FROM d1517_health_fixture.provider_latency_health_5m_shadow
+     EXCEPT ALL
+     SELECT * FROM dashboard_shell_provider_latency_health_captured)
+  ) AS differences;
+  IF difference_count = 0 THEN
+    RAISE EXCEPTION 'source mutation did not make populated shadow stale';
+  END IF;
+  RAISE NOTICE 'source mutation made the shadow stale by % rows before refresh', difference_count;
+END
+$$;
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY d1517_health_fixture.provider_latency_health_5m_shadow;
 
 DO $$
 DECLARE
@@ -351,23 +575,17 @@ BEGIN
   FROM (
     (SELECT * FROM dashboard_shell_provider_latency_health_captured
      EXCEPT ALL
-     SELECT * FROM dashboard_shell_provider_latency_health_candidate)
+     SELECT * FROM d1517_health_fixture.provider_latency_health_5m_shadow)
     UNION ALL
-    (SELECT * FROM dashboard_shell_provider_latency_health_candidate
+    (SELECT * FROM d1517_health_fixture.provider_latency_health_5m_shadow
      EXCEPT ALL
      SELECT * FROM dashboard_shell_provider_latency_health_captured)
   ) AS differences;
   IF difference_count <> 0 THEN
-    RAISE EXCEPTION 'captured and candidate provider-health outputs differ by % rows', difference_count;
+    RAISE EXCEPTION 'concurrently refreshed shadow outputs differ by % rows', difference_count;
   END IF;
-  RAISE NOTICE 'captured and candidate provider-health outputs are identical';
+  RAISE NOTICE 'post-refresh symmetric difference rows: %', difference_count;
 END
 $$;
 
-EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SUMMARY)
-SELECT * FROM dashboard_shell_provider_latency_health_captured;
-
-EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SUMMARY)
-SELECT * FROM dashboard_shell_provider_latency_health_candidate;
-
-ROLLBACK;
+DROP SCHEMA d1517_health_fixture CASCADE;
