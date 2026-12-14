@@ -10,13 +10,19 @@
 \set ON_ERROR_STOP on
 \if :{?source_schema}
 \else
-  \echo 'required psql variable is missing: source_schema'
-  \quit 3
+  DO $$
+  BEGIN
+    RAISE EXCEPTION 'required psql variable is missing: source_schema';
+  END
+  $$;
 \endif
 \if :{?shadow_schema}
 \else
-  \echo 'required psql variable is missing: shadow_schema'
-  \quit 3
+  DO $$
+  BEGIN
+    RAISE EXCEPTION 'required psql variable is missing: shadow_schema';
+  END
+  $$;
 \endif
 \echo Creating only *_source_candidate and *_shadow relations; canonical relation and cron are untouched.
 
