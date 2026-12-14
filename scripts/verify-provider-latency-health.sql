@@ -378,24 +378,17 @@ LEFT JOIN control_probes cp
   ON cp.bucket_start = k.bucket_start
   AND cp.environment = k.environment;
 
--- Captured SQL plan before the candidate base-table index.
+-- Captured SQL plan before the candidate source view.
 EXPLAIN (ANALYZE, BUFFERS, SUMMARY)
 SELECT * FROM dashboard_shell_provider_latency_health_captured;
 
-\set source_schema d1517_health_fixture
-\ir create-provider-health-history-index.sql
-
 VACUUM (ANALYZE) d1517_health_fixture.session_history;
-
-SELECT
-  pg_size_pretty(pg_relation_size('d1517_health_fixture.session_history_provider_health_14d_cover_candidate_idx')) AS candidate_index_size,
-  pg_size_pretty(pg_total_relation_size('d1517_health_fixture.session_history')) AS fixture_source_size;
 
 \set source_schema d1517_health_fixture
 \set shadow_schema d1517_health_fixture
 \ir build-provider-latency-health-shadow.sql
 
--- This plan must use the bounded fixture index to reduce history heap input.
+-- Compare the candidate plan without a candidate base-table index.
 EXPLAIN (ANALYZE, BUFFERS, SUMMARY)
 SELECT * FROM d1517_health_fixture.provider_latency_health_5m_source_candidate;
 

@@ -41,7 +41,17 @@ BEGIN
     ELSIF p_view_name = 'rate_limit_intervals' AND p_operation = 'analyze' THEN
       ANALYZE public.rate_limit_intervals;
     ELSIF p_view_name = 'provider_latency_health_5m' AND p_operation = 'refresh' THEN
-      REFRESH MATERIALIZED VIEW CONCURRENTLY public.provider_latency_health_5m;
+      DECLARE
+        caller_work_mem text := current_setting('work_mem');
+      BEGIN
+        PERFORM set_config('work_mem', '48MB', true);
+        REFRESH MATERIALIZED VIEW CONCURRENTLY public.provider_latency_health_5m;
+        PERFORM set_config('work_mem', caller_work_mem, true);
+      EXCEPTION
+        WHEN OTHERS THEN
+          PERFORM set_config('work_mem', caller_work_mem, true);
+          RAISE;
+      END;
     ELSIF p_view_name = 'provider_latency_health_5m' AND p_operation = 'analyze' THEN
       ANALYZE public.provider_latency_health_5m;
     ELSE
