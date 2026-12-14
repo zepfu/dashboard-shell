@@ -2727,8 +2727,8 @@ describe('report-service query builders', () => {
         NULL::text AS account_hash,
         NULL::text AS source,
         NULL::text AS quota_period,
-        weekly.quota_rank
-    FROM selected weekly`
+        1::bigint AS quota_rank
+    FROM selected_intervals weekly`
 
     const shortFallbackSelect = `    SELECT
         short.raw_provider,
@@ -2745,8 +2745,8 @@ describe('report-service query builders', () => {
         NULL::text AS account_hash,
         NULL::text AS source,
         NULL::text AS quota_period,
-        short.quota_rank
-    FROM selected short`
+        1::bigint AS quota_rank
+    FROM selected_intervals short`
 
     expect(query.sql).toContain(weeklyFallbackSelect)
     expect(query.sql).toContain(shortFallbackSelect)
@@ -3110,11 +3110,12 @@ describe('report-service query builders', () => {
       new URLSearchParams({ from: '2026-05-01', to: '2026-05-08' })
     )
 
-    expect(quotaQuery.sql).toContain(
-      "o.observed_at >= s.interval_start - INTERVAL '5 minutes'"
+    const compactQuotaSql = compactWhitespace(quotaQuery.sql)
+    expect(compactQuotaSql).toContain(
+      "latest.observed_at >= ( CASE WHEN s.expected_reset_at IS NULL OR s.interval_start IS NULL THEN '-infinity'::timestamptz ELSE s.interval_start - INTERVAL '5 minutes' END )"
     )
-    expect(quotaQuery.sql).toContain(
-      "o.observed_at <= s.expected_reset_at + INTERVAL '5 minutes'"
+    expect(compactQuotaSql).toContain(
+      "latest.observed_at <= ( CASE WHEN s.expected_reset_at IS NULL OR s.interval_start IS NULL THEN 'infinity'::timestamptz ELSE s.expected_reset_at + INTERVAL '5 minutes' END )"
     )
 
     expect(velocityQuery.sql).toContain(
@@ -5285,10 +5286,10 @@ describe('D1-489 alibaba_token_plan quota support', () => {
     const compact = compactWhitespace(query.sql)
 
     expect(compact).toContain(
-      'weekly.active, NULL::text AS account_hash, NULL::text AS source, NULL::text AS quota_period, weekly.quota_rank'
+      'weekly.active, NULL::text AS account_hash, NULL::text AS source, NULL::text AS quota_period, 1::bigint AS quota_rank'
     )
     expect(compact).toContain(
-      'short.active, NULL::text AS account_hash, NULL::text AS source, NULL::text AS quota_period, short.quota_rank'
+      'short.active, NULL::text AS account_hash, NULL::text AS source, NULL::text AS quota_period, 1::bigint AS quota_rank'
     )
     expect(compact).toContain(
       "END AS active, o.account_hash, NULLIF(TRIM(BOTH FROM COALESCE(o.source, '')), '') AS source, o.quota_period, 1::bigint AS quota_rank"

@@ -7148,19 +7148,15 @@ WITH normalized AS (
     FROM public.rate_limit_intervals ri
     WHERE ri.quota_type IN ${QUOTA_INTERVAL_TYPES_SQL}
 ),
-ranked AS (
-    SELECT
-        *,
-        ROW_NUMBER() OVER (
-            PARTITION BY provider, COALESCE(model, ''), quota_type
-            ORDER BY active DESC, interval_start DESC, interval_end DESC
-        ) AS quota_rank
+selected_intervals AS (
+    SELECT DISTINCT ON (
+        provider, COALESCE(model, ''), quota_type
+    )
+        *
     FROM normalized
-),
-selected AS (
-    SELECT *
-    FROM ranked
-    WHERE quota_rank = 1
+    ORDER BY
+        provider, COALESCE(model, ''), quota_type,
+        active DESC, interval_start DESC, interval_end DESC
 ),
 ${buildQuotaCurrentObservationCteSql(
   'openai_spark_observations',
@@ -7238,8 +7234,23 @@ kimi_code_observations AS (
         o.observed_at DESC
 ),
 selected_with_fallbacks AS (
-    SELECT *
-    FROM selected
+    SELECT
+        raw_provider,
+        raw_quota_type,
+        quota_key,
+        provider,
+        model,
+        quota_type,
+        expected_reset_at,
+        remaining_pct,
+        interval_start,
+        interval_end,
+        active,
+        account_hash,
+        source,
+        quota_period,
+        1::bigint AS quota_rank
+    FROM selected_intervals
     UNION ALL
     SELECT
         weekly.raw_provider,
@@ -7256,14 +7267,14 @@ selected_with_fallbacks AS (
         NULL::text AS account_hash,
         NULL::text AS source,
         NULL::text AS quota_period,
-        weekly.quota_rank
-    FROM selected weekly
+        1::bigint AS quota_rank
+    FROM selected_intervals weekly
     WHERE weekly.provider = 'openai'
       AND weekly.model IS NULL
       AND weekly.quota_type = 'weekly'
       AND NOT EXISTS (
           SELECT 1
-          FROM selected special
+          FROM selected_intervals special
           WHERE special.provider = weekly.provider
             AND special.model IS NOT DISTINCT FROM weekly.model
             AND special.quota_type = 'special'
@@ -7284,14 +7295,14 @@ selected_with_fallbacks AS (
         NULL::text AS account_hash,
         NULL::text AS source,
         NULL::text AS quota_period,
-        short.quota_rank
-    FROM selected short
+        1::bigint AS quota_rank
+    FROM selected_intervals short
     WHERE short.provider = 'openai'
       AND short.model IS NULL
       AND short.quota_type = 'short'
       AND NOT EXISTS (
           SELECT 1
-          FROM selected short_special
+          FROM selected_intervals short_special
           WHERE short_special.provider = short.provider
             AND short_special.model IS NOT DISTINCT FROM short.model
             AND short_special.quota_type = 'short_special'
@@ -7343,26 +7354,48 @@ billing_by_type AS (
         COALESCE(o.evidence, '{}'::jsonb) AS evidence,
         o.quota_period
     FROM selected_with_fallbacks s
-    JOIN public.rate_limit_observations o
-     ON o.provider = s.raw_provider
-     AND o.quota_key IS NOT DISTINCT FROM s.quota_key
-     AND (s.account_hash IS NULL OR o.account_hash IS NOT DISTINCT FROM s.account_hash)
-     AND (s.source IS NULL OR o.source IS NOT DISTINCT FROM s.source)
-     AND (s.quota_period IS NULL OR o.quota_period IS NOT DISTINCT FROM s.quota_period)
-     AND (
-          s.expected_reset_at IS NULL
-          OR o.expected_reset_at IS NOT DISTINCT FROM s.expected_reset_at
-     )
-    WHERE s.quota_key IS NOT NULL
-      AND o.observed_at IS NOT NULL
-      AND (
-          s.expected_reset_at IS NULL
-          OR s.interval_start IS NULL
-          OR (
-              o.observed_at >= s.interval_start - INTERVAL '5 minutes'
-              AND o.observed_at <= s.expected_reset_at + INTERVAL '5 minutes'
+    CROSS JOIN LATERAL (
+        SELECT
+            latest.source,
+            latest.client,
+            latest.observed_at,
+            latest.quota_limit,
+            latest.quota_used,
+            latest.quota_remaining,
+            latest.billing_period_start_at,
+            latest.billing_period_end_at,
+            latest.raw_provider_fields,
+            latest.evidence,
+            latest.quota_period
+        FROM public.rate_limit_observations latest
+        WHERE latest.provider = s.raw_provider
+          AND latest.quota_key = s.quota_key
+          AND (s.account_hash IS NULL OR latest.account_hash IS NOT DISTINCT FROM s.account_hash)
+          AND (s.source IS NULL OR latest.source IS NOT DISTINCT FROM s.source)
+          AND (s.quota_period IS NULL OR latest.quota_period IS NOT DISTINCT FROM s.quota_period)
+          AND (
+              s.expected_reset_at IS NULL
+              OR latest.expected_reset_at IS NOT DISTINCT FROM s.expected_reset_at
           )
-      )
+          AND latest.observed_at IS NOT NULL
+          AND latest.observed_at >= (
+              CASE
+                  WHEN s.expected_reset_at IS NULL
+                    OR s.interval_start IS NULL THEN '-infinity'::timestamptz
+                  ELSE s.interval_start - INTERVAL '5 minutes'
+              END
+          )
+          AND latest.observed_at <= (
+              CASE
+                  WHEN s.expected_reset_at IS NULL
+                    OR s.interval_start IS NULL THEN 'infinity'::timestamptz
+                  ELSE s.expected_reset_at + INTERVAL '5 minutes'
+              END
+          )
+        ORDER BY latest.observed_at DESC
+        LIMIT 1
+    ) o
+    WHERE s.quota_key IS NOT NULL
     ORDER BY
         s.provider,
         COALESCE(s.model, ''),
