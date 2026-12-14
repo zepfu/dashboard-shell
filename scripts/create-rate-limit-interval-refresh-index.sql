@@ -2,6 +2,8 @@
 -- Run with psql in autocommit mode; CREATE INDEX CONCURRENTLY cannot run inside
 -- a transaction block. This adds an access path only: it does not change the
 -- materialized-view definition or truncate its observation history.
+\set ON_ERROR_STOP on
+
 CREATE INDEX CONCURRENTLY rate_limit_observations_quota_interval_order_idx
 ON public.rate_limit_observations USING btree (
   provider,
