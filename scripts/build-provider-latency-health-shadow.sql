@@ -5,8 +5,6 @@
 --   psql -v source_schema=public -v shadow_schema=public -f this-file.sql
 -- This only creates *_source_candidate and *_shadow relations; live execution
 -- still requires the operator-governed maintenance procedure.
--- Session-history scan savings require the separately prepared covering index
--- in create-provider-health-history-index.sql; the query alone is not proof.
 \set ON_ERROR_STOP on
 \if :{?source_schema}
 \else
