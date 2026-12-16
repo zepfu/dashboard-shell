@@ -145,6 +145,17 @@ test('test_comparison_panel_footer_reflects_period_label', () => {
   // 30-day window: footer should include "30-day"
   const footer = document.querySelector('.comparison-footer')
   expect(footer?.textContent?.toLowerCase()).toContain('30-day')
+  expect(footer?.textContent?.toLowerCase()).toContain('request hit rate')
+  expect(footer?.textContent?.toLowerCase()).toContain('input-token reuse')
+  expect(footer?.textContent).not.toContain('cache = prompt-cache hit ratio')
+})
+
+test('test_comparison_panel_mounts_prompt_cache_panel_without_report', () => {
+  render(<ComparisonPanel providers={PROVIDERS} modelRows={MODEL_ROWS} />)
+
+  expect(screen.getByRole('region', { name: 'Prompt cache' })).toBeTruthy()
+  expect(screen.getByText('no traffic')).toBeTruthy()
+  expect(screen.queryByTestId('request-hit-rate')).toBeNull()
 })
 
 test('test_comparison_panel_renders_eight_columns', () => {

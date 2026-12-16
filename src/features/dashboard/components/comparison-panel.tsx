@@ -49,7 +49,15 @@ import {
   type ProviderCurrentStats,
 } from './comparison-panel.helpers'
 import type { ModelRow } from './master-ledger-aggregation'
+import {
+  PromptCachePanel,
+  type PromptCacheLoadError,
+  type PromptCacheReport,
+} from './prompt-cache-panel'
 import type { TrendBucket } from './token-trend-chart'
+
+/** Used when the parent has no dashboard clock yet. Avoids reading Date.now. */
+const PROMPT_CACHE_CLOCK_FALLBACK = '1970-01-01T00:00:00.000Z'
 
 /** Props for ComparisonPanel. */
 interface ComparisonPanelProps {
@@ -92,6 +100,14 @@ interface ComparisonPanelProps {
    * `from`/`to` parameters. See Wave 32-Deltas implementation.
    */
   priorStats?: ProviderCurrentStats[]
+  /**
+   * Published prompt-cache report. Null until the parent has a report.
+   * The panel distinguishes request hit rate from input-token reuse.
+   */
+  promptCacheReport?: PromptCacheReport | null
+  /** ISO clock for the prompt-cache window. Omit to avoid a live clock read. */
+  now?: string
+  promptCacheLoadError?: PromptCacheLoadError
 }
 
 /**
@@ -217,6 +233,9 @@ export function ComparisonPanel({
   trendBuckets,
   periodDays = 1,
   priorStats,
+  promptCacheReport = null,
+  now,
+  promptCacheLoadError,
 }: ComparisonPanelProps): ReactElement {
   const windowDays = Math.max(1, Math.round(periodDays))
   const stats = useMemo(
@@ -453,7 +472,7 @@ export function ComparisonPanel({
                   )}
                 </td>
 
-                {/* Cache % — current-period prompt-cache hit ratio */}
+                {/* Cache % — request hit rate, not input-token reuse */}
                 <td
                   style={{
                     padding: '5px 6px',
@@ -515,8 +534,13 @@ export function ComparisonPanel({
           color: 'var(--fg-muted)',
         }}
       >
-        {`Δ vs prior ${periodLabel} · burn = avg daily spend · cache = prompt-cache hit ratio`}
+        {`Δ vs prior ${periodLabel} · burn = avg daily spend · cache % is request hit rate (hits/measured), separate from input-token reuse (cached tokens/input tokens)`}
       </div>
+      <PromptCachePanel
+        report={promptCacheReport}
+        now={now ?? PROMPT_CACHE_CLOCK_FALLBACK}
+        loadError={promptCacheLoadError}
+      />
     </div>
   )
 }
