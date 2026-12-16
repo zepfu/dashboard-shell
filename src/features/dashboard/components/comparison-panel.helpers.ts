@@ -1,3 +1,4 @@
+import { cachePercentFromTokenSums } from '../lib/ledger-math'
 import type { ModelRow } from './master-ledger-aggregation'
 
 /**
@@ -10,13 +11,28 @@ export interface ProviderCurrentStats {
   totalTokens?: number
   avgP95: number
   avgErrPct: number
-  avgCachePct: number
+  /** Summed cache tokens / summed input tokens, as a percent. Null if input is absent. */
+  avgCachePct: number | null
   /** Burn = avg daily spend = totalCost / periodDays. */
   burn: number | null
 }
 
 /** Daily burn above this USD amount uses accent-hot in the Burn column. */
 export const BURN_DAILY_HOT_THRESHOLD_USD = 100
+
+function summedCachePercent(rows: readonly ModelRow[]): number | null {
+  let cached = 0
+  let input = 0
+  for (const row of rows) {
+    const tokensIn = row.tokens_in
+    const cacheToks = row.cache_toks
+    if (typeof tokensIn !== 'number' || !Number.isFinite(tokensIn)) continue
+    if (typeof cacheToks !== 'number' || !Number.isFinite(cacheToks)) continue
+    input += tokensIn
+    cached += cacheToks
+  }
+  return cachePercentFromTokenSums(cached, input)
+}
 
 function requestWeightedAverage(
   rows: ModelRow[],
@@ -64,7 +80,7 @@ export function buildCurrentStats(
 
     const avgErrPct = requestWeightedAverage(rows, (r) => r.error_pct)
 
-    const avgCachePct = requestWeightedAverage(rows, (r) => r.cache_pct)
+    const avgCachePct = summedCachePercent(rows)
 
     const burn = persistedRows.length > 0 ? totalCost / windowDays : null
 

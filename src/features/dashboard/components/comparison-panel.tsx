@@ -460,13 +460,13 @@ export function ComparisonPanel({
                     textAlign: 'right',
                     borderRight: '1px solid var(--border)',
                     color:
-                      stat.avgCachePct > 0
+                      stat.avgCachePct != null && stat.avgCachePct > 0
                         ? 'var(--accent-teal)'
                         : 'var(--fg-muted)',
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {stat.avgCachePct > 0
+                  {stat.avgCachePct != null && stat.avgCachePct > 0
                     ? `${stat.avgCachePct.toFixed(1)}%`
                     : '—'}
                 </td>
