@@ -3527,16 +3527,21 @@ function sessionHistoryResponseCostRowsExpression(alias = 'sh') {
   return `COUNT(${alias}.response_cost_usd)::double precision`
 }
 
-// Summary and usage token_in, token_cache_input, and token_cache_creation use
-// the measured population. An attempts object never uses parent or column
-// counters. Only schema_version 1 maps are measured; any other map adds
-// nothing and does not null the group. Excluded attempts add nothing. A
-// measured attempt missing its own input or read makes that row null, and one
-// such row makes the grouped total null. Rows with no measured attempt are
-// left out. With no evidence object, a positive cache read or a confirmed
-// miss is measured; any other column zero stays unknown. Attempt-map entries
-// never borrow end_time. Writes are native cache_write counts only and are
-// not added to reads or token_in.
+// General token_in is the complete input_tokens aggregate. Measured input is
+// token_cache_measured_input. token_cache_input and token_cache_creation use
+// the measured population. An attempts object never uses parent counters.
+// Only schema_version 1 maps are measured; any other map adds nothing and
+// does not null the group. Excluded attempts add nothing. A measured attempt
+// missing its own input or read makes that row null, and one such row makes
+// the grouped total null. Rows with no measured attempt are left out. A
+// missing attempts key is false. A missing native_state or cached_read state
+// is not proxy_response_cache. With no evidence object, a positive cache read
+// counts only with end_time set and no excluded class; a confirmed miss is 0;
+// any other column zero stays unknown. A schema_version 1 map whose object
+// attempts are all keyless may borrow end_time for a non-excluded primary. A
+// present null or invalid clock key is not keyless. The xAI/Grok partial-read
+// fallback, for at most one attempt with no native read, measures the read
+// and input columns. Writes are native cache_write counts only.
 const CACHE_ATTEMPT_EXCLUDED_KINDS = [
   'reservation',
   'unsent',
@@ -3577,10 +3582,13 @@ function sessionHistoryCacheEvidenceSchemaVersionOneSql(evidenceSql) {
 
 function sessionHistoryAttemptsObjectSql(alias) {
   const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
+  // A missing attempts key is false. jsonb_typeof of an absent key is NULL,
+  // and NOT of that NULL would drop the row.
   return `(
     ${evidence} IS NOT NULL
+    AND jsonb_exists(${evidence}, 'attempts')
     AND jsonb_typeof(${evidence}->'attempts') = 'object'
-  )`
+  ) IS TRUE`
 }
 
 function sessionHistoryAttemptMapSql(alias) {
@@ -3649,11 +3657,11 @@ function sessionHistoryAttemptExcludedSql(attemptSql, alias, metadataSql) {
     (kind) => `'${kind}'`
   ).join(', ')
   return `(
-    ${dispatchKind} IN (${excludedKinds})
-    OR ${terminalOutcome} IN (${excludedKinds})
-    OR ${attemptSql}->'cached_read'->>'state' = 'proxy_response_cache'
-    OR ${attemptSql}->>'native_state' = 'proxy_response_cache'
-    OR ${sessionHistoryAttemptTimingOnlySideChannelSql(attemptSql, alias)}
+    (${dispatchKind} IN (${excludedKinds})) IS TRUE
+    OR (${terminalOutcome} IN (${excludedKinds})) IS TRUE
+    OR (${attemptSql}->'cached_read'->>'state' = 'proxy_response_cache') IS TRUE
+    OR (${attemptSql}->>'native_state' = 'proxy_response_cache') IS TRUE
+    OR (${sessionHistoryAttemptTimingOnlySideChannelSql(attemptSql, alias)}) IS TRUE
   )`
 }
 
@@ -3698,11 +3706,38 @@ function sessionHistoryAttemptNativeMeasureSql(attemptSql, field) {
   return `(CASE WHEN ${present} THEN (${countText})::double precision ELSE NULL END)`
 }
 
+function sessionHistoryAttemptClockKeylessSql(attemptSql) {
+  return `(
+    NOT jsonb_exists(${attemptSql}, 'started_at')
+    AND NOT jsonb_exists(${attemptSql}, 'completed_at')
+  ) IS TRUE`
+}
+
+function sessionHistoryAttemptMapAllKeylessSql(alias) {
+  const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
+  return `COALESCE((
+    SELECT COUNT(*) FILTER (WHERE jsonb_typeof(attempt.value) = 'object') > 0
+      AND COUNT(*) FILTER (
+        WHERE jsonb_typeof(attempt.value) = 'object'
+          AND NOT ${sessionHistoryAttemptClockKeylessSql('attempt.value')}
+      ) = 0
+    FROM jsonb_path_query(${sessionHistoryAttemptMapObjectSql(alias)}, '$.*') AS attempt(value)
+    WHERE jsonb_typeof(${evidence}->'attempts') = 'object'
+  ), FALSE)`
+}
+
 function sessionHistoryAttemptMapMeasuredSql(alias) {
   return `(
     NOT ${sessionHistoryMeasuredRowExcludedSql(alias)}
     AND NOT ${sessionHistoryAttemptExcludedSql('attempt.value', alias, `${alias}.metadata`)}
-    AND ${sessionHistoryCompletedAtValidSql('attempt.value')}
+    AND (
+      ${sessionHistoryCompletedAtValidSql('attempt.value')}
+      OR (
+        ${sessionHistoryAttemptMapAllKeylessSql(alias)}
+        AND ${sessionHistoryAttemptClockKeylessSql('attempt.value')}
+        AND ${alias}.end_time IS NOT NULL
+      )
+    )
   )`
 }
 
@@ -3741,9 +3776,26 @@ function sessionHistorySingletonMeasuredSql(alias) {
     AND NOT ${sessionHistoryMeasuredRowExcludedSql(alias)}
     AND NOT ${sessionHistoryAttemptExcludedSql(evidence, alias, `${alias}.metadata`)}
     AND (
-      (NOT jsonb_exists(${evidence}, 'completed_at') AND ${alias}.end_time IS NOT NULL)
+      (${sessionHistoryAttemptClockKeylessSql(evidence)} AND ${alias}.end_time IS NOT NULL)
       OR ${sessionHistoryCompletedAtValidSql(evidence)}
     )
+  )`
+}
+
+function sessionHistoryHistoricalProxySql(alias) {
+  return `(
+    lower(COALESCE(${alias}.metadata->>'native_state', '')) = 'proxy_response_cache'
+    OR lower(COALESCE(${alias}.metadata->>'cached_read_state', '')) = 'proxy_response_cache'
+    OR lower(COALESCE(${alias}.metadata->'cached_read'->>'state', '')) = 'proxy_response_cache'
+  )`
+}
+
+function sessionHistoryHistoricalExcludedSql(alias) {
+  return `(
+    ${sessionHistoryRowTimingOnlySideChannelSql(alias)}
+    OR ${sessionHistoryMetadataAttemptExcludedSql(alias)}
+    OR ${sessionHistoryMeasuredRowExcludedSql(alias)}
+    OR ${sessionHistoryHistoricalProxySql(alias)}
   )`
 }
 
@@ -3758,22 +3810,111 @@ function sessionHistoryHistoricalConfirmedMissSql(alias) {
   )`
 }
 
-function sessionHistoryHistoricalMeasuredSql(alias) {
+function sessionHistoryHistoricalPositiveSql(alias) {
   const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
   return `(
     ${evidence} IS NULL
-    AND NOT ${sessionHistoryRowTimingOnlySideChannelSql(alias)}
-    AND NOT ${sessionHistoryMetadataAttemptExcludedSql(alias)}
-    AND NOT ${sessionHistoryMeasuredRowExcludedSql(alias)}
+    AND ${alias}.end_time IS NOT NULL
+    AND NOT ${sessionHistoryHistoricalExcludedSql(alias)}
+    AND (${alias}.cache_read_input_tokens > 0) IS TRUE
+  )`
+}
+
+function sessionHistoryHistoricalMeasuredSql(alias) {
+  return `(
+    ${sessionHistoryHistoricalPositiveSql(alias)}
+    OR (
+      ${sessionHistoryHistoricalConfirmedMissSql(alias)}
+      AND NOT ${sessionHistoryHistoricalExcludedSql(alias)}
+    )
+  )`
+}
+
+function sessionHistoryObjectAttemptCountSql(alias) {
+  const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
+  return `COALESCE((
+    SELECT COUNT(*)
+    FROM jsonb_path_query(${sessionHistoryAttemptMapObjectSql(alias)}, '$.*') AS attempt(value)
+    WHERE jsonb_typeof(${evidence}->'attempts') = 'object'
+      AND jsonb_typeof(attempt.value) = 'object'
+  ), 0)`
+}
+
+function sessionHistoryAtMostOneAttemptSql(alias) {
+  return `(
+    NOT ${sessionHistoryAttemptsObjectSql(alias)}
+    OR ${sessionHistoryObjectAttemptCountSql(alias)} <= 1
+  )`
+}
+
+function sessionHistorySoleCacheSubjectSql(alias) {
+  const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
+  return `(CASE
+    WHEN NOT ${sessionHistoryAttemptsObjectSql(alias)} THEN ${evidence}
+    WHEN ${sessionHistoryObjectAttemptCountSql(alias)} = 1 THEN (
+      SELECT attempt.value
+      FROM jsonb_path_query(${sessionHistoryAttemptMapObjectSql(alias)}, '$.*') AS attempt(value)
+      WHERE jsonb_typeof(attempt.value) = 'object'
+      LIMIT 1
+    )
+    ELSE NULL
+  END)`
+}
+
+function sessionHistoryXaiOrGrokProviderSql(alias) {
+  return `(
+    lower(COALESCE(${alias}.provider, '')) IN ('xai', 'x.ai', 'grok')
+    OR lower(COALESCE(${alias}.provider, '')) LIKE 'xai/%'
+    OR lower(COALESCE(${alias}.provider, '')) LIKE 'grok/%'
+  )`
+}
+
+function sessionHistoryXaiPartialCacheShapeSql(alias) {
+  return `(
+    (${alias}.cache_read_input_tokens > 0) IS TRUE
     AND (
-      ${alias}.cache_read_input_tokens > 0
+      ${alias}.provider_cache_status = 'partial_cache_hit'
       OR (
-        ${alias}.provider_cache_status = 'miss'
+        ${alias}.provider_cache_status = 'hit'
         AND ${alias}.provider_cache_miss IS TRUE
-        AND NULLIF(BTRIM(${alias}.provider_cache_miss_reason), '') IS NOT NULL
-        AND (${alias}.cache_read_input_tokens)::double precision = 0::double precision
+        AND ${alias}.provider_cache_miss_reason = 'partial_cache_hit'
       )
     )
+  ) IS TRUE`
+}
+
+function sessionHistoryCachedReadTextAbsentSql(subjectSql, key) {
+  const cached = `(${subjectSql})->'cached_read'`
+  return `(
+    NOT jsonb_exists(COALESCE(${subjectSql}, '{}'::jsonb), 'cached_read')
+    OR NOT jsonb_exists(COALESCE(${cached}, '{}'::jsonb), '${key}')
+    OR jsonb_typeof(${cached}->'${key}') = 'null'
+    OR lower(btrim(COALESCE(${cached}->>'${key}', ''))) IN ('', 'absent', 'missing')
+  ) IS TRUE`
+}
+
+function sessionHistoryNativeCachedCountAbsentSql(subjectSql) {
+  const cached = `(${subjectSql})->'cached_read'`
+  const countText = `${cached}->>'count'`
+  const finite = sessionHistoryFiniteCountSql(countText)
+  return `(NOT (
+    jsonb_exists(COALESCE(${cached}, '{}'::jsonb), 'count')
+    AND jsonb_typeof(${cached}->'count') IS DISTINCT FROM 'null'
+    AND ${finite}
+  )) IS TRUE`
+}
+
+function sessionHistoryXaiColumnFallbackSql(alias) {
+  const subject = sessionHistorySoleCacheSubjectSql(alias)
+  return `(
+    ${sessionHistoryCacheEvidenceObjectSql(alias)} IS NOT NULL
+    AND ${sessionHistoryXaiOrGrokProviderSql(alias)}
+    AND ${sessionHistoryAtMostOneAttemptSql(alias)}
+    AND ${sessionHistoryXaiPartialCacheShapeSql(alias)}
+    AND ${subject} IS NOT NULL
+    AND ${sessionHistoryNativeCachedCountAbsentSql(subject)}
+    AND ${sessionHistoryCachedReadTextAbsentSql(subject, 'state')}
+    AND ${sessionHistoryCachedReadTextAbsentSql(subject, 'presence')}
   )`
 }
 
@@ -3799,6 +3940,7 @@ function sessionHistoryMeasuredFieldValueSql(alias, field) {
   if (evidenceField === 'input') {
     return `(CASE
       WHEN ${sessionHistoryRowTimingOnlySideChannelSql(alias)} THEN NULL
+      WHEN ${sessionHistoryXaiColumnFallbackSql(alias)} THEN (${alias}.input_tokens)::double precision
       WHEN ${sessionHistoryAttemptsObjectSql(alias)} THEN ${attemptMapValue}
       WHEN ${evidence} IS NOT NULL THEN ${singletonValue}
       WHEN ${sessionHistoryHistoricalMeasuredSql(alias)} THEN (${alias}.input_tokens)::double precision
@@ -3808,10 +3950,11 @@ function sessionHistoryMeasuredFieldValueSql(alias, field) {
   if (evidenceField === 'cached_read') {
     return `(CASE
       WHEN ${sessionHistoryRowTimingOnlySideChannelSql(alias)} THEN NULL
+      WHEN ${sessionHistoryXaiColumnFallbackSql(alias)} THEN (${alias}.cache_read_input_tokens)::double precision
       WHEN ${sessionHistoryAttemptsObjectSql(alias)} THEN ${attemptMapValue}
       WHEN ${evidence} IS NOT NULL THEN ${singletonValue}
-      WHEN ${evidence} IS NULL AND ${alias}.cache_read_input_tokens > 0 THEN (${alias}.cache_read_input_tokens)::double precision
-      WHEN ${sessionHistoryHistoricalConfirmedMissSql(alias)} AND NOT ${sessionHistoryMetadataAttemptExcludedSql(alias)} AND NOT ${sessionHistoryMeasuredRowExcludedSql(alias)} AND NOT ${sessionHistoryRowTimingOnlySideChannelSql(alias)} THEN 0::double precision
+      WHEN ${sessionHistoryHistoricalPositiveSql(alias)} THEN (${alias}.cache_read_input_tokens)::double precision
+      WHEN ${sessionHistoryHistoricalConfirmedMissSql(alias)} AND NOT ${sessionHistoryHistoricalExcludedSql(alias)} THEN 0::double precision
       ELSE NULL
     END)`
   }
@@ -5031,6 +5174,7 @@ const normalizeRowNumericKeys = [
   'token_in',
   'token_out',
   'token_cache_input',
+  'token_cache_measured_input',
   'token_cache_creation',
   'token_reasoning_reported',
   'token_reasoning_estimated',
@@ -5377,9 +5521,10 @@ export function buildSummaryQuery(searchParams) {
   const sql = `
 SELECT
     COUNT(*)::double precision AS traces,
-    ${sessionHistoryMeasuredPopulationTotalSql('sh', 'input', 'token_in')},
+    (CASE WHEN COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens) ELSE NULL END)::double precision AS token_in,
     (CASE WHEN COUNT(sh.output_tokens) = COUNT(*) THEN SUM(sh.output_tokens) ELSE NULL END)::double precision AS token_out,
     ${sessionHistoryMeasuredPopulationTotalSql('sh', 'cached_read', 'token_cache_input')},
+    ${sessionHistoryMeasuredPopulationTotalSql('sh', 'input', 'token_cache_measured_input')},
     ${sessionHistoryMeasuredPopulationTotalSql('sh', 'cache_write', 'token_cache_creation')},
     SUM(COALESCE(sh.reasoning_tokens_reported, 0))::double precision AS token_reasoning_reported,
     SUM(COALESCE(sh.reasoning_tokens_estimated, 0))::double precision AS token_reasoning_estimated,
@@ -11603,6 +11748,7 @@ function normalizeSummary(row) {
     token_in: normalizeNumber(row.token_in),
     token_out: normalizeNumber(row.token_out),
     token_cache_input: normalizeNumber(row.token_cache_input),
+    token_cache_measured_input: normalizeNumber(row.token_cache_measured_input),
     token_cache_creation: normalizeNumber(row.token_cache_creation),
     token_reasoning_reported:
       normalizeNumber(row.token_reasoning_reported) ?? 0,
@@ -14107,9 +14253,10 @@ SELECT
     NULL::double precision AS max_short_pct_special,
 
     COUNT(*)::double precision AS traces,
-    ${sessionHistoryMeasuredPopulationTotalSql('sh', 'input', 'token_in')},
+    (CASE WHEN COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens) ELSE NULL END)::double precision AS token_in,
     (CASE WHEN COUNT(sh.output_tokens) = COUNT(*) THEN SUM(sh.output_tokens) ELSE NULL END)::double precision AS token_out,
     ${sessionHistoryMeasuredPopulationTotalSql('sh', 'cached_read', 'token_cache_input')},
+    ${sessionHistoryMeasuredPopulationTotalSql('sh', 'input', 'token_cache_measured_input')},
     ${sessionHistoryMeasuredPopulationTotalSql('sh', 'cache_write', 'token_cache_creation')},
 
     NULL::text AS reasoning_tokens_sources,
