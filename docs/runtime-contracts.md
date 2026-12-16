@@ -479,8 +479,9 @@ pass `include_empty_row_fields=1` (`true` and `yes` are also accepted). The full
 shape sets `metadata.compactRows=false`,
 `metadata.rowNullFieldsOmitted=false`, and
 `metadata.includeEmptyRowFields=true`. Main usage-report cache entries use the
-versioned `usage-v2` cache scope so compact rows and older cached full rows do
-not share a cache identity.
+versioned `usage-v3` cache scope so compact rows and older cached full rows do
+not share a cache identity, and historical `usage-v2` entries stay under v14
+and are not scanned or flushed.
 
 `GET /api/shell/reports/usage/token-trend-summary` treats provider latency
 health as an opt-in lane. Unless the caller passes a truthy `include_health`
