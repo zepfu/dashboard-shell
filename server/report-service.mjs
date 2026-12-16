@@ -3534,11 +3534,13 @@ function sessionHistoryResponseCostRowsExpression(alias = 'sh') {
 // rows, including ambiguous native zeros, add neither number and do not null
 // a sibling hit or miss. A hit or miss missing its own input or read nulls
 // that group's measured totals. A native zero is a miss only when presence is
-// present, state is explicit_zero, and count is 0. A valid started_at is
-// required unless both started_at and completed_at keys are absent. Only that
-// keyless case borrows end_time, and a multi-attempt map borrows only when
-// every object attempt is keyless. Explicit null and invalid clocks do not
-// borrow. Historical positive reads and confirmed misses need end_time. An
+// present, state is explicit_zero, and count is 0. Each clock key is
+// independent. A valid epoch on a key is used as-is. A missing key falls back
+// to that key's row clock only: started_at uses start_time and completed_at
+// uses end_time. A present null or invalid value does not fall back. A
+// multi-attempt map borrows a missing key only when every object attempt is
+// keyless, and that block applies only to the fallback. Both clocks must be
+// eligible. Historical positive reads and confirmed misses need end_time. An
 // xAI or Grok partial read, for at most one attempt with no native read, uses
 // the read and input columns. Provider is resolved_provider, then the provider
 // column, and only exact lower-case xai or grok. Writes are native cache_write
@@ -3775,33 +3777,27 @@ function sessionHistoryAttemptMapBlocksClockBorrowSql(alias) {
 }
 
 function sessionHistoryAttemptClockEligibleSql(attemptSql, alias) {
-  const dispatchValid = sessionHistoryJsonClockValidSql(
-    attemptSql,
-    'started_at'
-  )
+  const startedValid = sessionHistoryJsonClockValidSql(attemptSql, 'started_at')
   const completedValid = sessionHistoryJsonClockValidSql(
     attemptSql,
     'completed_at'
   )
-  const borrow = `(
-    ${alias}.end_time IS NOT NULL
-    AND NOT ${sessionHistoryAttemptMapBlocksClockBorrowSql(alias)}
+  const borrowAllowed = `NOT ${sessionHistoryAttemptMapBlocksClockBorrowSql(
+    alias
+  )}`
+  const startedFallback = `(
+    NOT jsonb_exists(${attemptSql}, 'started_at')
+    AND ${alias}.start_time IS NOT NULL
+    AND ${borrowAllowed}
+  )`
+  const completedFallback = `(
+    NOT jsonb_exists(${attemptSql}, 'completed_at')
+    AND ${alias}.end_time IS NOT NULL
+    AND ${borrowAllowed}
   )`
   return `(
-    (
-      (${dispatchValid}) IS TRUE
-      AND (
-        (${completedValid}) IS TRUE
-        OR (
-          NOT jsonb_exists(${attemptSql}, 'completed_at')
-          AND ${borrow}
-        )
-      )
-    )
-    OR (
-      ${sessionHistoryAttemptClockKeylessSql(attemptSql)}
-      AND ${borrow}
-    )
+    ((${startedValid}) IS TRUE OR (${startedFallback}) IS TRUE)
+    AND ((${completedValid}) IS TRUE OR (${completedFallback}) IS TRUE)
   )`
 }
 
@@ -3979,10 +3975,12 @@ function sessionHistoryXaiColumnFallbackSql(alias) {
       NOT ${sessionHistoryAttemptsObjectSql(alias)}
       OR (${sessionHistoryCacheEvidenceSchemaVersionOneSql(evidence)}) IS TRUE
     )
-    AND ${sessionHistoryXaiOrGrokProviderSql(alias, subject)}
     AND ${sessionHistoryAtMostOneAttemptSql(alias)}
     AND ${sessionHistoryXaiPartialCacheShapeSql(alias)}
+    AND NOT ${sessionHistoryMeasuredRowExcludedSql(alias)}
     AND ${subject} IS NOT NULL
+    AND NOT ${sessionHistoryAttemptExcludedSql(subject, alias, `${alias}.metadata`)}
+    AND ${sessionHistoryXaiOrGrokProviderSql(alias, subject)}
     AND ${sessionHistoryNativeCachedCountAbsentSql(subject)}
     AND ${sessionHistoryCachedReadTextAbsentSql(subject, 'state')}
     AND ${sessionHistoryCachedReadTextAbsentSql(subject, 'presence')}

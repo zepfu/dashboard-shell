@@ -41,6 +41,8 @@ type MeasuredExpectation = {
 type FixtureRow = {
   model: string
   provider?: string
+  call_type?: string
+  empty_completion_failure?: boolean | null
   input_tokens: number
   cache_read_input_tokens: number | null
   end_time: string | null
@@ -49,6 +51,27 @@ type FixtureRow = {
   provider_cache_miss_reason?: string | null
   metadata?: Record<string, unknown>
 }
+
+const xaiExcludedModels = [
+  'xai-kind-retry',
+  'xai-kind-retry-map',
+  'xai-kind-fallback',
+  'xai-kind-fallback-map',
+  'xai-outcome-failed',
+  'xai-outcome-failed-map',
+  'xai-outcome-incomplete',
+  'xai-outcome-incomplete-map',
+  'xai-outcome-unsent',
+  'xai-outcome-unsent-map',
+  'xai-native-proxy',
+  'xai-native-proxy-map',
+  'xai-timing-side-channel',
+  'xai-timing-side-channel-map',
+  'xai-empty-completion',
+  'xai-empty-completion-map',
+  'xai-call-embedding',
+  'xai-call-embedding-map',
+]
 
 const measuredCases: MeasuredExpectation[] = [
   { model: 'valid-singleton', read: 40, measuredInput: 100, tokenIn: 100 },
@@ -129,6 +152,24 @@ const measuredCases: MeasuredExpectation[] = [
     tokenIn: 50,
     nullsGroup: true,
   },
+  ...xaiExcludedModels.map((model) => ({
+    model,
+    read: null,
+    measuredInput: null,
+    tokenIn: 200,
+  })),
+  {
+    model: 'absent-started-key',
+    read: 40,
+    measuredInput: 100,
+    tokenIn: 100,
+  },
+  {
+    model: 'absent-started-key-map',
+    read: 40,
+    measuredInput: 100,
+    tokenIn: 100,
+  },
 ]
 
 function evidenceInput(count: number) {
@@ -153,6 +194,37 @@ function partialXaiMetadata(nativeInput: number, resolvedProvider?: string) {
     ...(resolvedProvider ? { resolved_provider: resolvedProvider } : {}),
     input: evidenceInput(nativeInput),
   })
+}
+
+function excludedXaiRow(
+  model: string,
+  shape: 'singleton' | 'map',
+  extra: {
+    attempt?: Record<string, unknown>
+    call_type?: string
+    empty_completion_failure?: boolean
+  } = {}
+): FixtureRow {
+  const body = {
+    input: evidenceInput(999),
+    ...extra.attempt,
+  }
+  return {
+    model,
+    provider: 'xai',
+    call_type: extra.call_type,
+    empty_completion_failure: extra.empty_completion_failure,
+    input_tokens: 200,
+    cache_read_input_tokens: 128,
+    end_time: ENDED,
+    provider_cache_status: 'hit',
+    provider_cache_miss: true,
+    provider_cache_miss_reason: 'partial_cache_hit',
+    metadata:
+      shape === 'map'
+        ? evidenceEnvelope({ attempts: { only: body } })
+        : evidenceEnvelope(body),
+  }
 }
 
 const fixtureRows: FixtureRow[] = [
@@ -501,6 +573,91 @@ const fixtureRows: FixtureRow[] = [
       },
     }),
   },
+  excludedXaiRow('xai-kind-retry', 'singleton', {
+    attempt: { dispatch_kind: 'retry' },
+  }),
+  excludedXaiRow('xai-kind-retry-map', 'map', {
+    attempt: { dispatch_kind: 'retry' },
+  }),
+  excludedXaiRow('xai-kind-fallback', 'singleton', {
+    attempt: { dispatch_kind: 'fallback' },
+  }),
+  excludedXaiRow('xai-kind-fallback-map', 'map', {
+    attempt: { dispatch_kind: 'fallback' },
+  }),
+  excludedXaiRow('xai-outcome-failed', 'singleton', {
+    attempt: { terminal_outcome: 'failed' },
+  }),
+  excludedXaiRow('xai-outcome-failed-map', 'map', {
+    attempt: { terminal_outcome: 'failed' },
+  }),
+  excludedXaiRow('xai-outcome-incomplete', 'singleton', {
+    attempt: { terminal_outcome: 'incomplete' },
+  }),
+  excludedXaiRow('xai-outcome-incomplete-map', 'map', {
+    attempt: { terminal_outcome: 'incomplete' },
+  }),
+  excludedXaiRow('xai-outcome-unsent', 'singleton', {
+    attempt: { terminal_outcome: 'unsent' },
+  }),
+  excludedXaiRow('xai-outcome-unsent-map', 'map', {
+    attempt: { terminal_outcome: 'unsent' },
+  }),
+  excludedXaiRow('xai-native-proxy', 'singleton', {
+    attempt: { native_state: 'proxy_response_cache' },
+  }),
+  excludedXaiRow('xai-native-proxy-map', 'map', {
+    attempt: { native_state: 'proxy_response_cache' },
+  }),
+  excludedXaiRow('xai-timing-side-channel', 'singleton', {
+    attempt: {
+      classification: { timing_only_side_channel: true },
+    },
+  }),
+  excludedXaiRow('xai-timing-side-channel-map', 'map', {
+    attempt: {
+      classification: { timing_only_side_channel: true },
+    },
+  }),
+  excludedXaiRow('xai-empty-completion', 'singleton', {
+    empty_completion_failure: true,
+  }),
+  excludedXaiRow('xai-empty-completion-map', 'map', {
+    empty_completion_failure: true,
+  }),
+  excludedXaiRow('xai-call-embedding', 'singleton', {
+    call_type: 'embedding',
+  }),
+  excludedXaiRow('xai-call-embedding-map', 'map', {
+    call_type: 'embedding',
+  }),
+  {
+    model: 'absent-started-key',
+    input_tokens: 100,
+    cache_read_input_tokens: null,
+    end_time: ENDED,
+    metadata: evidenceEnvelope({
+      completed_at: VALID_CLOCK,
+      input: evidenceInput(100),
+      cached_read: evidenceRead(40),
+    }),
+  },
+  {
+    model: 'absent-started-key-map',
+    input_tokens: 100,
+    cache_read_input_tokens: null,
+    end_time: ENDED,
+    metadata: evidenceEnvelope({
+      attempts: {
+        primary: {
+          dispatch_kind: 'primary',
+          completed_at: VALID_CLOCK,
+          input: evidenceInput(100),
+          cached_read: evidenceRead(40),
+        },
+      },
+    }),
+  },
 ]
 
 function docker(args: string[], allowFailure = false) {
@@ -661,23 +818,27 @@ describe.runIf(runMeasuredCachePg)(
           created_at, start_time, end_time, provider, model, call_type,
           input_tokens, output_tokens, cache_read_input_tokens,
           provider_cache_status, provider_cache_miss, provider_cache_miss_reason,
+          empty_completion_failure,
           metadata
         ) VALUES (
-          $1, $1, $2, $3, $4, 'responses',
-          $5, 0, $6,
-          $7, $8, $9,
-          $10::jsonb
+          $1, $1, $2, $3, $4, $5,
+          $6, 0, $7,
+          $8, $9, $10,
+          $11,
+          $12::jsonb
         )`,
           [
             STARTED,
             row.end_time,
             row.provider ?? 'anthropic',
             row.model,
+            row.call_type ?? 'responses',
             row.input_tokens,
             row.cache_read_input_tokens,
             row.provider_cache_status ?? null,
             row.provider_cache_miss ?? null,
             row.provider_cache_miss_reason ?? null,
+            row.empty_completion_failure ?? null,
             JSON.stringify(row.metadata ?? {}),
           ]
         )
