@@ -1359,7 +1359,7 @@ test('session diagnostics shows safe fields and a scoped link', async () => {
                 { secret: true },
                 'do not render this prompt',
               ],
-              litellm_call_id: 'other-call',
+              litellm_call_id: 'att-9',
               prompt: 'SECRET_PROMPT',
               client_ip: '203.0.113.10',
               messages: [{ content: 'SECRET_MESSAGE' }],
@@ -1383,7 +1383,7 @@ test('session diagnostics shows safe fields and a scoped link', async () => {
   expect(await screen.findByText('Session sess-1 diagnostics 1')).toBeTruthy()
   expect(screen.getByText(/diag-provider/)).toBeTruthy()
   expect(screen.getByText(/diag-model/)).toBeTruthy()
-  expect(screen.getByText('the call was not in the scoped sample')).toBeTruthy()
+  expect(screen.getByText('call id matches litellm_call_id')).toBeTruthy()
   const link = screen.getByRole('link', { name: 'Session diagnostics' })
   expect(link.getAttribute('href')).toMatch(/from=\d{4}-\d{2}-\d{2}/)
   expect(link.getAttribute('href')).toContain(
@@ -1514,11 +1514,12 @@ test('session diagnostics keeps only the requested session and environment', asy
   await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
   await user.click(screen.getByRole('button', { name: /sess-1/ }))
   expect(await screen.findByText('Session sess-1 diagnostics 1')).toBeTruthy()
-  expect(screen.getByText(/kept-provider/)).toBeTruthy()
-  expect(screen.getByText(/kept-model/)).toBeTruthy()
+  expect(screen.queryByText(/kept-provider/)).toBeNull()
+  expect(screen.queryByText(/kept-model/)).toBeNull()
   expect(screen.queryByText(/other-provider/)).toBeNull()
   expect(screen.queryByText(/other-model/)).toBeNull()
-  expect(screen.getByText('the call was not in the scoped sample')).toBeTruthy()
+  expect(document.body.textContent).not.toContain('other-call')
+  expect(screen.getByText('call diagnostics unavailable')).toBeTruthy()
   expect(document.body.textContent).not.toContain('sess-other')
   const link = screen.getByRole('link', { name: 'Session diagnostics' })
   const href = link.getAttribute('href') ?? ''
@@ -1526,6 +1527,69 @@ test('session diagnostics keeps only the requested session and environment', asy
   expect(href).not.toContain('sess-other')
   expect(params.get('session_id')).toBe('sess-1')
   expect(params.get('environment')).toBe('litellm-alpha')
+  expect([...params.keys()].sort()).toEqual([
+    'environment',
+    'from',
+    'session_id',
+    'to',
+  ])
+})
+
+test('session diagnostics shows only the selected call in that session', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (!url.includes('/api/shell/reports/usage/session-diagnostics')) {
+      throw new Error(`unexpected fetch ${url}`)
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          sessionDiagnostics: [
+            {
+              session_id: 'sess-1',
+              environment: 'litellm-alpha',
+              provider: 'selected-provider',
+              model: 'selected-model',
+              start_time: '2026-12-16T01:00:00.000Z',
+              diagnostic_flags: ['alias_routing'],
+              litellm_call_id: 'att-9',
+            },
+            {
+              session_id: 'sess-1',
+              environment: 'litellm-alpha',
+              provider: 'other-call-provider',
+              model: 'other-call-model',
+              start_time: '2026-12-16T02:00:00.000Z',
+              diagnostic_flags: ['other_flag'],
+              litellm_call_id: 'other-call',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  })
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [fixture.details[0]!],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  await user.click(screen.getByRole('button', { name: /sess-1/ }))
+  expect(await screen.findByText(/selected-provider/)).toBeTruthy()
+  expect(screen.queryByText(/other-call-provider/)).toBeNull()
+  expect(screen.queryByText(/other-call-model/)).toBeNull()
+  expect(document.body.textContent).not.toContain('other-call')
+  expect(screen.getByText('call id matches litellm_call_id')).toBeTruthy()
+  const link = screen.getByRole('link', { name: 'Session diagnostics' })
+  const href = link.getAttribute('href') ?? ''
+  const params = new URL(href, 'http://localhost').searchParams
+  expect(params.get('session_id')).toBe('sess-1')
+  expect(params.get('environment')).toBe('litellm-alpha')
+  expect(href).not.toContain('other-call')
+  expect(href).not.toContain('att-9')
   expect([...params.keys()].sort()).toEqual([
     'environment',
     'from',
