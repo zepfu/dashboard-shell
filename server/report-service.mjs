@@ -26,6 +26,7 @@ import {
   filterDockerLogErrorsForCentralizedIntake,
   stripAnsi,
 } from './docker-log-error-intake.mjs'
+import { handlePromptCacheReport } from './prompt-cache-report.mjs'
 import { buildQuotaPhase3Report } from './quota-phase3.mjs'
 import {
   normalizeReasoningEffortDiagnostics,
@@ -16658,6 +16659,18 @@ async function handleRequest(req, res) {
     return
   }
 
+  if (
+    req.method === 'GET' &&
+    requestUrl.pathname === '/api/shell/reports/prompt-cache'
+  ) {
+    await handlePromptCacheReport(req, res, {
+      queryReportDatabase,
+      statementTimeoutMs: REPORT_DB_STATEMENT_TIMEOUT_MS,
+      sendJson,
+    })
+    return
+  }
+
   const upstreamApiProxy = findUpstreamApiProxy(requestUrl.pathname)
   if (upstreamApiProxy !== undefined) {
     await handleUpstreamApiProxy(req, res, upstreamApiProxy)
@@ -16666,6 +16679,8 @@ async function handleRequest(req, res) {
 
   await sendJson(req, res, 404, { error: 'Not found' })
 }
+
+export { handlePromptCacheReport, handleRequest }
 
 const server = http.createServer((req, res) => {
   void handleRequest(req, res).catch((error) =>
