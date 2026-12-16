@@ -479,16 +479,15 @@ test('test_buildCurrentStats_keeps_incomplete_token_totals_unavailable', () => {
  * Scenario: 9 models at 0% error + 1 model at 10% error. The simple average
  * would be 10/10 = 1%. A weighted-by-request average over equal request counts
  * is also ~1%. The cache% calculation must include genuine 0% hits (not filter
- * them out), so avgCachePct over models with cache_pct=0 must be 0 (not NaN).
+ * them out). Measured zero cache is 0 cached tokens over a positive input
+ * sum, not an average of cache percents.
  *
- * The current implementation filters `filter((v) => v > 0)` for both errPct
- * AND cachePct, which causes:
- *  - avgErrPct = 10/1 = 10% (only the one non-zero value counted) — WRONG
- *  - avgCachePct drops genuine 0% entries too
+ * The current implementation filters `filter((v) => v > 0)` for errPct, which
+ * causes avgErrPct = 10/1 = 10% (only the one non-zero value counted) — WRONG.
  *
  * This test verifies the expected behaviour where:
  *  - avgErrPct ≈ 1% (request-weighted over all 10 models)
- *  - avgCachePct = 0 (all models have cache_pct 0, average is 0 not NaN)
+ *  - avgCachePct = 0 when cached tokens sum to 0 and input tokens sum to > 0
  *
  * EXPECTED FAIL: current implementation produces avgErrPct=10 (only 1 non-zero
  * model counted), not ≈1.
@@ -507,7 +506,8 @@ test('test_buildCurrentStats_weighted_excludes_only_undefined', () => {
       error_pct: 0,
       cost_usd: 1,
       quota_pct: 0,
-      cache_pct: 0, // genuine 0% cache — must be included in average
+      cache_pct: 0,
+      cache_toks: 0,
     })),
     {
       model: 'model-error',
@@ -521,6 +521,7 @@ test('test_buildCurrentStats_weighted_excludes_only_undefined', () => {
       cost_usd: 1,
       quota_pct: 0,
       cache_pct: 0,
+      cache_toks: 0,
     },
   ]
 
@@ -532,10 +533,45 @@ test('test_buildCurrentStats_weighted_excludes_only_undefined', () => {
   // This assertion will FAIL against current implementation.
   expect(openai?.avgErrPct).toBeCloseTo(1, 0)
 
-  // avgCachePct over all-zero values = 0 (not NaN, not dropped)
+  // Zero cached tokens over a positive input sum is 0, not null and not NaN.
   expect(openai?.avgCachePct).toBeDefined()
   expect(Number.isNaN(openai?.avgCachePct)).toBe(false)
   expect(openai?.avgCachePct).toBeCloseTo(0)
+})
+
+test('provider cache percent sums tokens instead of averaging percents', () => {
+  const rows: ModelRow[] = [
+    makeRow('openai', 1, {
+      requests: 10,
+      tokens_in: 1,
+      cache_toks: 0,
+      cache_pct: 0,
+    }),
+    makeRow('openai', 1, {
+      requests: 10,
+      tokens_in: 100,
+      cache_toks: 100,
+      cache_pct: 100,
+    }),
+  ]
+
+  const pct = buildCurrentStats(['openai'], rows, 1)[0]?.avgCachePct
+  expect(pct).toBeCloseTo((100 / 101) * 100, 5)
+  expect(pct).not.toBeCloseTo(50, 0)
+
+  const missing = buildCurrentStats(
+    ['openai'],
+    [makeRow('openai', 1, { tokens_in: undefined, cache_toks: 5 })],
+    1
+  )[0]
+  expect(missing?.avgCachePct).toBeNull()
+
+  const measuredZero = buildCurrentStats(
+    ['openai'],
+    [makeRow('openai', 1, { tokens_in: 1, cache_toks: 0 })],
+    1
+  )[0]
+  expect(measuredZero?.avgCachePct).toBe(0)
 })
 
 // ---------------------------------------------------------------------------

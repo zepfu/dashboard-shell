@@ -246,7 +246,7 @@ export function buildModelRows(
     const existing = repoMap.get(repo)
     const cacheTokens =
       (r.token_cache_input ?? 0) + (r.token_cache_creation ?? 0)
-    const cachePct = cachePctFromTokens(cacheTokens, r.token_in ?? 0)
+    const cachePct = cachePctFromTokens(cacheTokens, r.token_in)
     const cacheMissUsd = r.cache_miss_usd_cost ?? 0
     const cost = r.usd_cost
     const cacheMissPct =
@@ -420,7 +420,7 @@ export function buildModelRows(
         : 0
     const cache_pct =
       tokenAgg !== undefined
-        ? cachePctFromTokens(cacheTokensAgg, tokenAgg.token_in ?? 0)
+        ? cachePctFromTokens(cacheTokensAgg, tokenAgg.token_in)
         : undefined
     const cache_miss_usd_cost =
       tokenAgg !== undefined ? tokenAgg.cache_miss_usd : undefined
