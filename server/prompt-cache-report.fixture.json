@@ -180,6 +180,10 @@
       "gap_seconds": 120,
       "outcome": "miss",
       "miss_reason": "explicit_zero",
+      "comparison_reason": "prefix_changed",
+      "attributed_cause": "toolset",
+      "uncertainty": "partial_history",
+      "observed_difference": "tool_order",
       "current": {
         "input_tokens": 100,
         "cached_tokens": 0,

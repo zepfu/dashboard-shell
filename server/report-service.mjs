@@ -3527,8 +3527,11 @@ function sessionHistoryResponseCostRowsExpression(alias = 'sh') {
   return `COUNT(${alias}.response_cost_usd)::double precision`
 }
 
-// Column defaults and unmarked cache columns are not measured. A total stays
-// null unless every grouped row has pc16_cache_evidence_v1 presence.
+// Evidence counts are measured, including an explicit zero. A positive
+// cache_read_input_tokens value is a measured historical read only when the
+// evidence object is absent. A column zero without evidence is uncertain, so
+// the grouped read total stays null. Writes stay evidence-only. A column
+// default of zero is not a measured zero, and input_tokens is not a read.
 const CACHE_EVIDENCE_FINITE_NUMERIC_PATTERN =
   '^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$'
 
@@ -3546,9 +3549,22 @@ function sessionHistoryCacheEvidenceMeasuredCountSql(alias, field) {
   return `(CASE WHEN ${evidence} IS NOT NULL AND ${evidence}->'${field}'->>'presence' = 'present' AND ${countText} ~ '${CACHE_EVIDENCE_FINITE_NUMERIC_PATTERN}' AND (${countText})::double precision <> 'NaN'::double precision AND abs((${countText})::double precision) <> 'Infinity'::double precision THEN (${countText})::double precision ELSE NULL END)`
 }
 
+function sessionHistoryHistoricalPositiveCacheReadSql(alias) {
+  assertSqlIdentifier(alias, 'Session history alias')
+  const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
+  return `(CASE WHEN ${evidence} IS NULL AND ${alias}.cache_read_input_tokens > 0 THEN (${alias}.cache_read_input_tokens)::double precision ELSE NULL END)`
+}
+
+function sessionHistoryMeasuredCacheReadCountSql(alias) {
+  return `COALESCE(${sessionHistoryCacheEvidenceMeasuredCountSql(alias, 'cached_read')}, ${sessionHistoryHistoricalPositiveCacheReadSql(alias)})`
+}
+
 function sessionHistoryMeasuredCacheTotalSql(alias, field, outputName) {
   assertSqlIdentifier(outputName, 'Cache total output')
-  const measured = sessionHistoryCacheEvidenceMeasuredCountSql(alias, field)
+  const measured =
+    field === 'cached_read'
+      ? sessionHistoryMeasuredCacheReadCountSql(alias)
+      : sessionHistoryCacheEvidenceMeasuredCountSql(alias, field)
   return `(CASE WHEN COUNT(${measured}) = COUNT(*) THEN SUM(${measured}) ELSE NULL END)::double precision AS ${outputName}`
 }
 

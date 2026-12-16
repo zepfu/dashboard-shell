@@ -205,6 +205,15 @@ function compactWhitespace(sql: string): string {
   return sql.replace(/\s+/g, ' ').trim()
 }
 
+function measuredCacheTotalClause(sql: string, outputName: string) {
+  const marker = `::double precision AS ${outputName}`
+  const end = sql.indexOf(marker)
+  expect(end).toBeGreaterThan(-1)
+  const start = sql.lastIndexOf('(CASE WHEN COUNT(', end)
+  expect(start).toBeGreaterThan(-1)
+  return sql.slice(start, end)
+}
+
 function expectSelectAlias(sql: string, alias: string) {
   expect(compactWhitespace(sql).toUpperCase()).toMatch(
     new RegExp(`\\bAS\\s+${alias.toUpperCase()}\\b`)
@@ -359,7 +368,7 @@ describe('D1-497 recorded response cost availability', () => {
     )
   })
 
-  test('cache totals are null unless every row has pc16 cache evidence', () => {
+  test('cache read totals keep historical positives and uncertain column zeros', () => {
     const params = new URLSearchParams({
       from: '2026-05-01',
       to: '2026-05-08',
@@ -370,14 +379,25 @@ describe('D1-497 recorded response cost availability', () => {
       '(COALESCE(sh.input_tokens, 0) + COALESCE(sh.output_tokens, 0) + COALESCE(sh.cache_read_input_tokens, 0) + COALESCE(sh.cache_creation_input_tokens, 0) + COALESCE(sh.reasoning_tokens_reported, 0) + COALESCE(sh.reasoning_tokens_estimated, 0))'
 
     for (const sql of [summary, usage]) {
+      const cacheRead = measuredCacheTotalClause(sql, 'token_cache_input')
+      const cacheWrite = measuredCacheTotalClause(sql, 'token_cache_creation')
       expect(sql).toContain(
         "jsonb_typeof(sh.metadata->'pc16_cache_evidence_v1') = 'object'"
       )
-      expect(sql).toContain("->'cached_read'->>'presence' = 'present'")
-      expect(sql).toContain("->'cache_write'->>'presence' = 'present'")
-      expect(sql).toContain(
+      expect(cacheRead).toContain("->'cached_read'->>'presence' = 'present'")
+      expect(cacheWrite).toContain("->'cache_write'->>'presence' = 'present'")
+      expect(cacheRead).toContain(
         "->>'count' ~ '^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$'"
       )
+      expect(cacheRead).toContain(
+        'IS NULL AND sh.cache_read_input_tokens > 0 THEN (sh.cache_read_input_tokens)::double precision'
+      )
+      expect(cacheRead).not.toContain('sh.cache_read_input_tokens = 0')
+      expect(cacheRead).not.toContain('sh.cache_read_input_tokens >= 0')
+      expect(cacheRead).not.toContain('COALESCE(sh.cache_read_input_tokens')
+      expect(cacheRead).not.toContain('sh.input_tokens')
+      expect(cacheWrite).not.toContain('cache_creation_input_tokens')
+      expect(cacheWrite).not.toContain('cache_read_input_tokens')
       expect(sql).toContain(
         'COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens)'
       )
@@ -390,7 +410,66 @@ describe('D1-497 recorded response cost availability', () => {
       expect(sql).not.toContain('COUNT(sh.cache_creation_input_tokens)')
       expect(sql).toContain(`SUM(${tokenSignal})::double precision`)
     }
+    expect(summary).toContain(
+      'IS NULL AND sh.cache_read_input_tokens > 0 THEN (sh.cache_read_input_tokens)::double precision'
+    )
     expect(usage).toContain('sh.metadata,')
+  })
+
+  test('session diagnostics rejects an instant from and accepts a date', async () => {
+    const { __serverRuntimeTestHelpers } =
+      (await import('./report-service.mjs')) as {
+        __serverRuntimeTestHelpers: {
+          respondWithRequestError: (
+            req: object,
+            res: object,
+            error: unknown
+          ) => Promise<void>
+        }
+      }
+    const { respondWithRequestError } = __serverRuntimeTestHelpers
+    let rejected: unknown
+    try {
+      buildSessionDiagnosticsQuery(
+        new URLSearchParams({ from: '2026-12-16T17:00:00Z' })
+      )
+    } catch (error) {
+      rejected = error
+    }
+    expect(rejected).toMatchObject({ name: 'BadRequestError' })
+
+    const recorded = { status: 0, body: '' }
+    await respondWithRequestError(
+      {
+        url: '/api/shell/reports/usage/session-diagnostics?from=2026-12-16T17:00:00Z',
+        headers: { host: 'localhost' },
+      },
+      {
+        headersSent: false,
+        writableEnded: false,
+        destroyed: false,
+        writeHead(status: number) {
+          recorded.status = status
+        },
+        end(body: string) {
+          recorded.body = body
+        },
+      },
+      rejected
+    )
+    expect(recorded.status).toBe(400)
+    expect(recorded.body).toContain('YYYY-MM-DD')
+
+    const accepted = buildSessionDiagnosticsQuery(
+      new URLSearchParams({
+        from: '2026-12-16',
+        session_id: 'sess-a,sess-b',
+      })
+    )
+    expect(accepted.metadata?.from).toBe('2026-12-16')
+    expect(accepted.values).toContain('2026-12-16')
+    expect(accepted.sql).toContain('sh.session_id::text = ANY(')
+    expect(accepted.values).toContainEqual(['sess-a', 'sess-b'])
   })
 
   test('quota usage breakdowns preserve missing cost separately from recorded zero', () => {
