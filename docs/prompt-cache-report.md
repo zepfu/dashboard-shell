@@ -100,16 +100,16 @@ valid date. A session id that is null, not a string, empty, changes when
 trimmed, contains a comma or other whitespace, contains `%`, or changes
 under `decodeURIComponent` is not requested, and the panel says
 diagnostics are unavailable. A null session is not requested and renders
-as session not recorded. A successful response counts and shows only
-rows whose `session_id` and `environment` equal the request. For each of
-those rows it shows only the provider, model, `start_time` or
-`created_at`, and short diagnostic flag names, plus whether the detail
-`call_id` equals that row's `litellm_call_id`. It links to the same
-session-diagnostics URL with `from`, `to`, `environment`, and that one
-`session_id`. It does not render prompts, messages, API keys,
-`client_ip`, body hashes, oauth fields, or raw objects. If the call id
-is not in the returned rows, the panel says the call was not in the
-scoped sample.
+as session not recorded. A successful response counts rows whose
+`session_id` and `environment` equal the request. A visible row must also
+match the selected detail `call_id` on `litellm_call_id`. For that call
+it shows only the provider, model, `start_time` or `created_at`, and
+short diagnostic flag names. It links to the same session-diagnostics
+URL with `from`, `to`, `environment`, and that one `session_id`. It does
+not render prompts, messages, API keys, `client_ip`, body hashes, oauth
+fields, or raw objects. If no row matches the detail `call_id`, the
+panel says call diagnostics unavailable and does not show other rows'
+providers, models, or call ids. The session link stays.
 
 ## Install
 

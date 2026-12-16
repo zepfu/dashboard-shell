@@ -1067,16 +1067,11 @@ function sessionEvidenceText(line: SessionEvidenceLine): string | null {
   return parts.length > 0 ? parts.join(' ') : null
 }
 
-function callIdInDiagnosticRows(
-  rows: readonly unknown[],
-  callId: string
-): boolean {
-  return rows.some((row) => {
-    if (row === null || typeof row !== 'object' || Array.isArray(row)) {
-      return false
-    }
-    return (row as { litellm_call_id?: unknown }).litellm_call_id === callId
-  })
+function diagnosticRowMatchesCall(row: unknown, callId: string): boolean {
+  if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+    return false
+  }
+  return (row as { litellm_call_id?: unknown }).litellm_call_id === callId
 }
 
 type SessionDiagnosticState =
@@ -1138,7 +1133,10 @@ function DetailCard({
       const rows = diagnosticRows(body).filter((row) =>
         diagnosticRowMatchesRequest(row, sessionId, environment)
       )
-      const lines = rows.flatMap((row) => {
+      const callRows = rows.filter((row) =>
+        diagnosticRowMatchesCall(row, detail.call_id)
+      )
+      const lines = callRows.flatMap((row) => {
         const line = sessionEvidenceLine(row)
         if (line === null) return []
         const text = sessionEvidenceText(line)
@@ -1149,9 +1147,10 @@ function DetailCard({
         summary: `Session ${sessionId} diagnostics ${rows.length}`,
         href,
         lines,
-        callNote: callIdInDiagnosticRows(rows, detail.call_id)
-          ? 'call id matches litellm_call_id'
-          : 'the call was not in the scoped sample',
+        callNote:
+          callRows.length > 0
+            ? 'call id matches litellm_call_id'
+            : 'call diagnostics unavailable',
       })
     } catch {
       setSessionState({
