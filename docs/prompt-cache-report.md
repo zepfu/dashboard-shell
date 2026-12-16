@@ -119,7 +119,8 @@ overlays apply only when the host SQL file exists.
 `docker-compose.dev.prompt-cache.yml` targets
 `dashboard-shell-reports-dev`. Each sets `PROMPT_CACHE_REPORT_SQL` to
 `/opt/litellm/prompt_cache_report.sql` and bind-mounts the host file
-read-only. Paths under `/.workspace/` or a worktree are rejected.
+read-only. Paths inside this checkout, under `/.workspace/`, or under a
+worktree are rejected. The LiteLLM contract path stays allowed.
 
 ```text
 docker compose -f docker-compose.yml -f docker-compose.prompt-cache.yml up -d dashboard-shell-reports

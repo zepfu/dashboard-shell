@@ -1,5 +1,11 @@
 import { readFile, realpath } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const REPOSITORY_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..'
+)
 
 const DEFAULT_PROMPT_CACHE_REPORT_SQL =
   '/home/zepfu/projects/litellm/scripts/prompt_cache_report.sql'
@@ -183,8 +189,16 @@ function sqlContractUnavailable() {
 
 function containsForbiddenSqlRoot(filePath) {
   const normalized = String(filePath).replaceAll('\\', '/')
+  if (
+    normalized.includes('/.workspace/') ||
+    normalized.includes('/worktrees/')
+  ) {
+    return true
+  }
+  const resolved = path.resolve(String(filePath))
   return (
-    normalized.includes('/.workspace/') || normalized.includes('/worktrees/')
+    resolved === REPOSITORY_ROOT ||
+    resolved.startsWith(`${REPOSITORY_ROOT}${path.sep}`)
   )
 }
 
