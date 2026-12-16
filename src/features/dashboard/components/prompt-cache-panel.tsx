@@ -292,17 +292,31 @@ function isNoTrafficGroup(group: PromptCacheGroup): boolean {
   )
 }
 
+/** One-decimal percent of a published ratio in [0, 1]. Counts are not used. */
+function publishedPercent(ratio: number | null): string | null {
+  if (typeof ratio !== 'number' || !Number.isFinite(ratio)) return null
+  if (ratio < 0 || ratio > 1) return null
+  const tenths = Math.round(ratio * 1000)
+  const whole = Math.trunc(tenths / 10)
+  const fraction = tenths % 10
+  if (fraction === 0) return `${whole}%`
+  return `${whole}.${fraction}%`
+}
+
 function ratioText(
   numerator: number | null,
   denominator: number | null,
+  publishedRatio: number | null,
   noTraffic: boolean
 ): { text: string; smallSample: boolean } {
   if (noTraffic) return { text: 'no traffic', smallSample: false }
   if (numerator == null || denominator == null || denominator <= 0) {
     return { text: 'partial', smallSample: false }
   }
+  const percent = publishedPercent(publishedRatio)
+  const fraction = `${numerator}/${denominator}`
   return {
-    text: `${numerator}/${denominator}`,
+    text: percent === null ? fraction : `${fraction} ${percent}`,
     smallSample: denominator > 0 && denominator < 5,
   }
 }
@@ -844,11 +858,13 @@ function GroupCard({
   const hitRate = ratioText(
     group.hit_rate_numerator,
     group.hit_rate_denominator,
+    group.hit_rate,
     noTraffic
   )
   const tokenReuse = ratioText(
     group.token_reuse_numerator,
     group.token_reuse_denominator,
+    group.token_reuse,
     noTraffic
   )
   const flags = trueRouteFlags(group.route)
@@ -1085,6 +1101,18 @@ type SessionDiagnosticState =
       callNote: string
     }
 
+/** Keeps a long miss list from stretching the page below the filters. */
+const DRILLDOWN_STYLE = {
+  maxHeight: 'min(28vh, 14rem)',
+  overflowY: 'auto',
+} as const
+
+/** Keeps a long group list from stretching the page below the filters. */
+const GROUP_LIST_STYLE = {
+  maxHeight: 'min(32vh, 16rem)',
+  overflowY: 'auto',
+} as const
+
 function DetailCard({
   detail,
   since,
@@ -1225,6 +1253,63 @@ function DetailCard({
       <p>Start time {detail.timing?.start_time ?? 'not recorded'}</p>
       <p>Route flags {trueRouteFlags(detail.route).join(', ') || 'none'}</p>
     </article>
+  )
+}
+
+function SelectedScope({
+  group,
+  detailView,
+  since,
+  until,
+  environment,
+}: {
+  group: PromptCacheGroup
+  detailView: {
+    details: PromptCacheDetail[]
+    ambiguous: boolean
+    limited: boolean
+    loading: boolean
+    error?: string
+  }
+  since: string
+  until: string
+  environment: string
+}): ReactElement {
+  return (
+    <div role='region' aria-label='Selected scope'>
+      <p>Provider {group.provider}</p>
+      <p>Model {group.model}</p>
+      <p>Alias {presentText(group.alias)}</p>
+      <p>Workload {group.workload}</p>
+      <p>Phase {group.phase}</p>
+      <p>
+        measured/attempts {group.measured}/{group.attempts}
+      </p>
+      {detailView.loading ? <p>loading</p> : null}
+      {detailView.error === 'prompt_cache_contract_unavailable' ? (
+        <p>The published report is unavailable.</p>
+      ) : null}
+      {detailView.error !== undefined &&
+      detailView.error !== 'prompt_cache_contract_unavailable' ? (
+        <p>Report error {detailView.error}</p>
+      ) : null}
+      {detailView.ambiguous ? <p>detail scope is not unique</p> : null}
+      {detailView.limited ? <p>The miss list is limited.</p> : null}
+      {detailView.details.length > 0 ? (
+        <div aria-label='Miss drill-down' style={DRILLDOWN_STYLE}>
+          <h4>Miss drill-down</h4>
+          {detailView.details.map((detail) => (
+            <DetailCard
+              key={`${detail.call_id}:${detail.timing?.start_time ?? ''}`}
+              detail={detail}
+              since={since}
+              until={until}
+              environment={environment}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
   )
 }
 
@@ -1783,21 +1868,36 @@ export function PromptCachePanel({
             </div>
           ) : null}
           {clientFiltered ? <p>The visible cards are filtered.</p> : null}
+          {selectedGroup !== undefined ? (
+            <SelectedScope
+              group={selectedGroup}
+              detailView={detailView}
+              since={diagnosticSince}
+              until={diagnosticUntil}
+              environment={environment}
+            />
+          ) : null}
           {showGroups && visibleGroups.length > 0 ? (
-            visibleGroups.map((group) => (
-              <GroupCard
-                key={groupKey(group)}
-                group={group}
-                selected={
-                  selectedGroup !== undefined &&
-                  groupKey(selectedGroup) === groupKey(group)
-                }
-                onSelect={() => {
-                  const key = groupKey(group)
-                  setSelectedKey((current) => (current === key ? null : key))
-                }}
-              />
-            ))
+            <div
+              role='region'
+              aria-label='Prompt cache groups'
+              style={GROUP_LIST_STYLE}
+            >
+              {visibleGroups.map((group) => (
+                <GroupCard
+                  key={groupKey(group)}
+                  group={group}
+                  selected={
+                    selectedGroup !== undefined &&
+                    groupKey(selectedGroup) === groupKey(group)
+                  }
+                  onSelect={() => {
+                    const key = groupKey(group)
+                    setSelectedKey((current) => (current === key ? null : key))
+                  }}
+                />
+              ))}
+            </div>
           ) : loading ? (
             <p>loading</p>
           ) : otherError !== undefined ||
@@ -1810,36 +1910,6 @@ export function PromptCachePanel({
               )}
             </p>
           )}
-          {showGroups && detailView.loading ? <p>loading</p> : null}
-          {showGroups &&
-          detailView.error === 'prompt_cache_contract_unavailable' ? (
-            <p>The published report is unavailable.</p>
-          ) : null}
-          {showGroups &&
-          detailView.error !== undefined &&
-          detailView.error !== 'prompt_cache_contract_unavailable' ? (
-            <p>Report error {detailView.error}</p>
-          ) : null}
-          {showGroups && detailView.ambiguous ? (
-            <p>detail scope is not unique</p>
-          ) : null}
-          {showGroups && detailView.limited ? (
-            <p>The miss list is limited.</p>
-          ) : null}
-          {showGroups && detailView.details.length > 0 ? (
-            <div aria-label='Miss drill-down'>
-              <h4>Miss drill-down</h4>
-              {detailView.details.map((detail) => (
-                <DetailCard
-                  key={`${detail.call_id}:${detail.timing?.start_time ?? ''}`}
-                  detail={detail}
-                  since={diagnosticSince}
-                  until={diagnosticUntil}
-                  environment={environment}
-                />
-              ))}
-            </div>
-          ) : null}
         </>
       )}
     </section>

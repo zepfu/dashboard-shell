@@ -70,8 +70,14 @@ test('default population shows muse and alias and hides validation', async () =>
   expect(within(nous).getByTestId('request-hit-rate')).not.toHaveTextContent(
     '0'
   )
+  expect(within(nous).getByTestId('request-hit-rate')).not.toHaveTextContent(
+    '%'
+  )
   expect(within(nous).getByTestId('input-token-reuse')).not.toHaveTextContent(
     '0'
+  )
+  expect(within(nous).getByTestId('input-token-reuse')).not.toHaveTextContent(
+    '%'
   )
   expect(nous).not.toHaveTextContent('0/0')
   expect(nous).not.toHaveTextContent('no traffic')
@@ -82,9 +88,13 @@ test('shows hit rate and token reuse numerators and denominators', () => {
   const muse = groupArticle('muse', 'muse-2')
 
   expect(within(muse).getByTestId('request-hit-rate')).toHaveTextContent('2/3')
+  expect(within(muse).getByTestId('request-hit-rate')).toHaveTextContent(
+    '66.7%'
+  )
   expect(within(muse).getByTestId('input-token-reuse')).toHaveTextContent(
     '250/1000'
   )
+  expect(within(muse).getByTestId('input-token-reuse')).toHaveTextContent('25%')
   expect(muse).toHaveTextContent('small sample')
   expect(muse).toHaveTextContent('Write tokens 40')
   expect(muse).toHaveTextContent('Cached tokens 250')
@@ -125,9 +135,11 @@ test('muse cost is unavailable and the subagent row shows 0.12', async () => {
     'observed_response_cost'
   )
   expect(within(grok).getByTestId('request-hit-rate')).toHaveTextContent('1/4')
+  expect(within(grok).getByTestId('request-hit-rate')).toHaveTextContent('25%')
   expect(within(grok).getByTestId('input-token-reuse')).toHaveTextContent(
     '0/400'
   )
+  expect(within(grok).getByTestId('input-token-reuse')).toHaveTextContent('0%')
   expect(grok).toHaveTextContent('Baseline true')
 })
 
@@ -174,6 +186,11 @@ test('a measured zero hit rate displays 0 and is not no traffic', () => {
 
   const muse = groupArticle('muse', 'muse-2')
   expect(within(muse).getByTestId('request-hit-rate')).toHaveTextContent('0/2')
+  expect(within(muse).getByTestId('request-hit-rate')).toHaveTextContent('0%')
+  expect(within(muse).getByTestId('input-token-reuse')).toHaveTextContent(
+    '0/20'
+  )
+  expect(within(muse).getByTestId('input-token-reuse')).toHaveTextContent('0%')
   expect(muse).not.toHaveTextContent('no traffic')
   expect(muse).toHaveTextContent('small sample')
 })
@@ -267,9 +284,27 @@ test('a single-group report shows att-8 and att-9', async () => {
     ],
   })
 
+  expect(screen.queryByRole('region', { name: 'Selected scope' })).toBeNull()
+  expect(screen.queryByRole('article', { name: 'Call att-9' })).toBeNull()
+
   await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
 
-  const detail = screen.getByRole('article', { name: 'Call att-9' })
+  const scope = screen.getByRole('region', { name: 'Selected scope' })
+  const groups = screen.getByRole('region', { name: 'Prompt cache groups' })
+  expect(
+    scope.compareDocumentPosition(groups) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  expect(groups.contains(scope)).toBe(false)
+  expect(scope).toHaveTextContent('Provider muse')
+  expect(scope).toHaveTextContent('Model muse-2')
+  expect(scope).toHaveTextContent('Alias alias-muse')
+  expect(scope).toHaveTextContent('Workload ordinary')
+  expect(scope).toHaveTextContent('Phase warm')
+  expect(scope).toHaveTextContent('measured/attempts 3/4')
+  const detail = within(scope).getByRole('article', { name: 'Call att-9' })
+  expect(
+    within(scope).getByRole('heading', { name: 'Miss drill-down' })
+  ).toBeTruthy()
   expect(detail).toHaveTextContent('att-8')
   expect(detail).toHaveTextContent('att-9')
   expect(detail).toHaveTextContent('120')
@@ -1769,4 +1804,200 @@ test('detail comparison words render only when they are strings', async () => {
   expect(absent).toHaveTextContent('Attributed cause not recorded')
   expect(absent).toHaveTextContent('Uncertainty not recorded')
   expect(absent).toHaveTextContent('Observed difference not recorded')
+})
+
+test('published ratios outside 0 to 1 and no traffic omit a percent', () => {
+  const outOfRange: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    provider: 'wide',
+    model: 'wide-model',
+    hit_rate: 1.5,
+    hit_rate_numerator: 2,
+    hit_rate_denominator: 3,
+    token_reuse: null,
+    token_reuse_numerator: 250,
+    token_reuse_denominator: 1000,
+  }
+  const partialZero: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    provider: 'part',
+    model: 'part-model',
+    hit_rate: 0,
+    hit_rate_numerator: 0,
+    hit_rate_denominator: 0,
+    token_reuse: 0,
+    token_reuse_numerator: null,
+    token_reuse_denominator: 5,
+  }
+  const silent: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    provider: 'quiet',
+    model: 'quiet-model',
+    attempts: 0,
+    measured: 0,
+    hits: 0,
+    misses: 0,
+    unknown: 0,
+    ineligible: 0,
+    hit_rate: 0,
+    hit_rate_numerator: null,
+    hit_rate_denominator: null,
+    token_reuse: 0,
+    token_reuse_numerator: null,
+    token_reuse_denominator: null,
+  }
+  renderPanel({
+    ...fixture,
+    groups: [outOfRange, partialZero, silent],
+    details: [],
+    coverage: {
+      completeness: 'complete',
+      truncation: { groups: false, details: false },
+      gaps: [],
+    },
+  })
+
+  const wideHit = within(groupArticle('wide', 'wide-model')).getByTestId(
+    'request-hit-rate'
+  )
+  const wideReuse = within(groupArticle('wide', 'wide-model')).getByTestId(
+    'input-token-reuse'
+  )
+  expect(wideHit).toHaveTextContent('2/3')
+  expect(wideHit).not.toHaveTextContent('%')
+  expect(wideHit).not.toHaveTextContent('66.7%')
+  expect(wideReuse).toHaveTextContent('250/1000')
+  expect(wideReuse).not.toHaveTextContent('%')
+
+  const partialHit = within(groupArticle('part', 'part-model')).getByTestId(
+    'request-hit-rate'
+  )
+  const partialReuse = within(groupArticle('part', 'part-model')).getByTestId(
+    'input-token-reuse'
+  )
+  expect(partialHit).toHaveTextContent('partial')
+  expect(partialHit).not.toHaveTextContent('0')
+  expect(partialHit).not.toHaveTextContent('%')
+  expect(partialReuse).toHaveTextContent('partial')
+  expect(partialReuse).not.toHaveTextContent('0')
+  expect(partialReuse).not.toHaveTextContent('%')
+  expect(groupArticle('part', 'part-model')).not.toHaveTextContent('0/0')
+
+  const quietHit = within(groupArticle('quiet', 'quiet-model')).getByTestId(
+    'request-hit-rate'
+  )
+  const quietReuse = within(groupArticle('quiet', 'quiet-model')).getByTestId(
+    'input-token-reuse'
+  )
+  expect(quietHit).toHaveTextContent('no traffic')
+  expect(quietReuse).toHaveTextContent('no traffic')
+  expect(quietHit).not.toHaveTextContent('0')
+  expect(quietReuse).not.toHaveTextContent('0')
+  expect(quietHit).not.toHaveTextContent('%')
+  expect(quietReuse).not.toHaveTextContent('%')
+})
+
+test('many groups scroll inside the group region and the selected miss stays in scope', async () => {
+  const user = userEvent.setup()
+  const selected: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    provider: 'zai',
+    model: 'glm-4.7',
+    alias: 'zai-main',
+    workload: 'ordinary',
+    phase: 'warm',
+    baseline: true,
+    attempts: 1,
+    measured: 1,
+    hits: 0,
+    misses: 1,
+    unknown: 0,
+    hit_rate: 0,
+    hit_rate_numerator: 0,
+    hit_rate_denominator: 1,
+    token_reuse: 0,
+    token_reuse_numerator: 0,
+    token_reuse_denominator: 1,
+    group_ref: 'zai-scope',
+  }
+  const fillers: PromptCacheGroup[] = Array.from(
+    { length: 163 },
+    (_, index) => ({
+      ...fixture.groups[0]!,
+      provider: 'bulk',
+      model: `bulk-${index}`,
+      alias: `bulk-alias-${index}`,
+      attempts: 24,
+      measured: 24,
+      hits: 24,
+      misses: 0,
+      unknown: 0,
+      hit_rate: 1,
+      hit_rate_numerator: 24,
+      hit_rate_denominator: 24,
+      token_reuse: 1,
+      token_reuse_numerator: 24,
+      token_reuse_denominator: 24,
+      group_ref: `bulk-${index}`,
+    })
+  )
+  renderPanel({
+    ...fixture,
+    groups: [selected, ...fillers],
+    details: [
+      {
+        ...fixture.details[0]!,
+        group_ref: 'zai-scope',
+        call_id: 'zai-miss',
+        outcome: 'miss',
+      },
+    ],
+    coverage: {
+      completeness: 'complete',
+      truncation: { groups: false, details: false },
+      gaps: [],
+    },
+  })
+
+  const groups = screen.getByRole('region', { name: 'Prompt cache groups' })
+  expect(groups.style.overflowY).toBe('auto')
+  expect(groups.style.maxHeight).toBe('min(32vh, 16rem)')
+  expect(within(groups).getAllByRole('article')).toHaveLength(164)
+  expect(groups.contains(screen.getByRole('group', { name: 'Window' }))).toBe(
+    false
+  )
+  expect(groups.contains(screen.getByRole('combobox', { name: 'Phase' }))).toBe(
+    false
+  )
+  expect(screen.queryByRole('region', { name: 'Selected scope' })).toBeNull()
+  expect(screen.queryByRole('article', { name: 'Call zai-miss' })).toBeNull()
+
+  await user.click(screen.getByRole('button', { name: 'Select zai glm-4.7' }))
+
+  const scope = screen.getByRole('region', { name: 'Selected scope' })
+  const later = within(groups).getByRole('article', { name: 'bulk bulk-162' })
+  const miss = within(scope).getByRole('article', { name: 'Call zai-miss' })
+  expect(scope).toHaveTextContent('Provider zai')
+  expect(scope).toHaveTextContent('Model glm-4.7')
+  expect(scope).toHaveTextContent('Alias zai-main')
+  expect(scope).toHaveTextContent('Workload ordinary')
+  expect(scope).toHaveTextContent('Phase warm')
+  expect(scope).toHaveTextContent('measured/attempts 1/1')
+  expect(scope).not.toHaveTextContent('bulk-162')
+  expect(scope).not.toHaveTextContent('Provider bulk')
+  expect(later).toHaveTextContent('24/24')
+  expect(later.contains(miss)).toBe(false)
+  expect(groups.contains(scope)).toBe(false)
+  expect(groups.contains(miss)).toBe(false)
+  expect(
+    scope.compareDocumentPosition(groups) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  const drillDown = scope.querySelector('[aria-label="Miss drill-down"]')
+  expect(drillDown).toBeTruthy()
+  expect((drillDown as HTMLElement).style.maxHeight).toBe('min(28vh, 14rem)')
+  expect((drillDown as HTMLElement).style.overflowY).toBe('auto')
+  expect((drillDown as HTMLElement).contains(miss)).toBe(true)
+  expect(
+    within(scope).getByRole('heading', { name: 'Miss drill-down' })
+  ).toBeTruthy()
 })
