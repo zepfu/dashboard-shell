@@ -1,6 +1,6 @@
 export interface KpiSummary {
-  token_in: number
-  token_out: number
+  token_in: number | null
+  token_out: number | null
   cost_usd: number | null
   requests: number
   errors: number
@@ -20,7 +20,7 @@ export function microbarScale(key: KpiKey, summary: KpiSummary): number {
   switch (key) {
     case 'token_in':
     case 'token_out':
-      return Math.max(summary.token_in, summary.token_out, 1)
+      return Math.max(summary.token_in ?? 0, summary.token_out ?? 0, 1)
     case 'cost_usd':
       return Math.max(summary.cost_usd ?? 0, 0.01)
     case 'requests':

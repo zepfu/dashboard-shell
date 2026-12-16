@@ -63,13 +63,13 @@ function buildTiles(summary: KpiSummary): TileData[] {
       label: 'Tokens In',
       key: 'token_in',
       rawValue: summary.token_in,
-      value: fmtCompact(summary.token_in),
+      value: summary.token_in === null ? '—' : fmtCompact(summary.token_in),
     },
     {
       label: 'Tokens Out',
       key: 'token_out',
       rawValue: summary.token_out,
-      value: fmtCompact(summary.token_out),
+      value: summary.token_out === null ? '—' : fmtCompact(summary.token_out),
     },
     {
       label: 'Cost',

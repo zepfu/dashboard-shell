@@ -309,6 +309,46 @@ describe('prompt cache report API', () => {
     expect(sanitized.details[0]).not.toHaveProperty('api_key')
     expect(sanitized.details[0]).not.toHaveProperty('trace_id')
     expect(sanitized.details[0]).not.toHaveProperty('counts')
+    expect(sanitized.groups[0]?.group_ref).toBe('group-public-1')
+    expect(sanitized.details[0]?.group_ref).toBe('detail-public-1')
+    expect(JSON.stringify(sanitized.groups[0]?.group_ref)).not.toContain(
+      'SECRET'
+    )
+    expect(JSON.stringify(sanitized.details[0]?.group_ref)).not.toContain(
+      'sk-secret'
+    )
+  })
+
+  test('round-trips a supplied group_ref and rejects a non-string', () => {
+    const report = structuredClone(fixture)
+    report.groups[0].group_ref = 'group-public-supplied'
+    report.groups[0].prompt = 'SECRET PROMPT'
+    report.groups[0].api_key = 'sk-secret'
+    report.details[0].group_ref = 'detail-public-supplied'
+    report.details[0].prompt = 'SECRET PROMPT'
+    report.details[0].api_key = 'sk-secret'
+    const sanitized = sanitizePromptCacheReport(report)
+    expect(sanitized.groups[0]?.group_ref).toBe('group-public-supplied')
+    expect(sanitized.details[0]?.group_ref).toBe('detail-public-supplied')
+    expect(sanitized.groups[0]).not.toHaveProperty('prompt')
+    expect(sanitized.groups[0]).not.toHaveProperty('api_key')
+    expect(sanitized.details[0]).not.toHaveProperty('prompt')
+    expect(sanitized.details[0]).not.toHaveProperty('api_key')
+    const body = JSON.stringify(sanitized)
+    expect(body).toContain('group-public-supplied')
+    expect(body).toContain('detail-public-supplied')
+    expect(body).not.toContain('SECRET PROMPT')
+    expect(body).not.toContain('sk-secret')
+
+    delete report.groups[1].group_ref
+    delete report.details[0].group_ref
+    report.groups[0].group_ref = 12
+    report.groups[2].group_ref = { id: 'invented' }
+    const rejected = sanitizePromptCacheReport(report)
+    expect(rejected.groups[0]?.group_ref).toBeNull()
+    expect(rejected.groups[1]?.group_ref).toBeNull()
+    expect(rejected.groups[2]?.group_ref).toBeNull()
+    expect(rejected.details[0]?.group_ref).toBeNull()
   })
 
   test('round-trips published summary, attempt id, and gap counts', () => {

@@ -6,6 +6,7 @@
   "groups": [
     {
       "provider": "muse",
+      "group_ref": "group-public-1",
       "model": "muse-2",
       "endpoint": "chat",
       "workload": "ordinary",
@@ -55,6 +56,7 @@
     },
     {
       "provider": "nous",
+      "group_ref": null,
       "model": "nous-free",
       "endpoint": "chat",
       "workload": "validation",
@@ -104,6 +106,7 @@
     },
     {
       "provider": "grok",
+      "group_ref": null,
       "model": "grok-3",
       "endpoint": "responses",
       "workload": "subagent",
@@ -169,6 +172,7 @@
   "details": [
     {
       "call_id": "call-9",
+      "group_ref": "detail-public-1",
       "attempt_id": "attempt-9",
       "predecessor_call_id": "call-8",
       "session_id": "sess-1",

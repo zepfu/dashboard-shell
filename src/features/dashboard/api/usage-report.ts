@@ -545,10 +545,10 @@ export interface UsageReportTokenTrendScoreRow {
 
 export interface UsageReportSummary extends UsageReportConfigChangeFields {
   traces: number
-  token_in: number
-  token_out: number
-  token_cache_input: number
-  token_cache_creation: number
+  token_in: number | null
+  token_out: number | null
+  token_cache_input: number | null
+  token_cache_creation: number | null
   token_reasoning_reported: number
   token_reasoning_estimated: number
   token_total: number
@@ -1921,10 +1921,6 @@ type UsageReportSpotCheckRequirements = {
 
 const USAGE_REPORT_SUMMARY_CHECK_NUMBERS = [
   'traces',
-  'token_in',
-  'token_out',
-  'token_cache_input',
-  'token_cache_creation',
   'token_reasoning_reported',
   'token_reasoning_estimated',
   'token_total',
@@ -1979,7 +1975,13 @@ const USAGE_REPORT_ROW_CHECK_NUMBERS = [
   'git_push',
 ] as const
 
-const USAGE_REPORT_SUMMARY_CHECK_NULLABLE_NUMBERS = ['usd_cost'] as const
+const USAGE_REPORT_SUMMARY_CHECK_NULLABLE_NUMBERS = [
+  'token_in',
+  'token_out',
+  'token_cache_input',
+  'token_cache_creation',
+  'usd_cost',
+] as const
 
 const USAGE_REPORT_ROW_CHECK_STRINGS = [
   'provider',

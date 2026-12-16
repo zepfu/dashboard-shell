@@ -1272,6 +1272,51 @@ describe('test_fetchers_validate_metadata_summary_firstrow', () => {
     })
   })
 
+  test('fetchUsageReport accepts null measured token totals without coercing them', async () => {
+    const payload = minimalUsageReportPayload() as {
+      summary: Record<string, unknown>
+      rows: Array<Record<string, unknown>>
+    }
+    payload.summary.token_in = null
+    payload.summary.token_out = null
+    payload.summary.token_cache_input = null
+    payload.summary.token_cache_creation = null
+    payload.rows = [
+      {
+        bucket: '2026-05-20',
+        traces: 1,
+        token_in: null,
+        token_out: null,
+        token_cache_input: null,
+        token_cache_creation: null,
+        token_total: 4,
+      },
+    ]
+
+    server.use(
+      http.get('/api/shell/reports/usage', () => HttpResponse.json(payload))
+    )
+
+    const report = await fetchUsageReport({
+      from: '2026-05-20',
+      to: '2026-05-21',
+      grain: 'day',
+    })
+
+    expect(report.summary.traces).toBe(0)
+    expect(report.summary.token_in).toBeNull()
+    expect(report.summary.token_out).toBeNull()
+    expect(report.summary.token_cache_input).toBeNull()
+    expect(report.summary.token_cache_creation).toBeNull()
+    expect(report.summary.token_total).toBe(0)
+    expect(report.rows[0]?.token_in).toBeNull()
+    expect(report.rows[0]?.token_out).toBeNull()
+    expect(report.rows[0]?.token_cache_input).toBeNull()
+    expect(report.rows[0]?.token_cache_creation).toBeNull()
+    expect(report.rows[0]?.token_in).not.toBe(0)
+    expect(report.rows[0]?.token_cache_input).not.toBe(0)
+  })
+
   test('fetchUsageReportTokenTrendSummary rejects malformed metadata', async () => {
     server.use(
       http.get('/api/shell/reports/usage/token-trend-summary', () =>

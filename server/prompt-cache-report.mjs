@@ -346,6 +346,7 @@ function sanitizeGroup(source, gaps) {
     alias: stringOrNull(source.alias),
     account_scope: stringOrNull(source.account_scope),
     revision: stringOrNull(source.revision),
+    group_ref: stringOrNull(source.group_ref),
     estimate_quality: stringOrNull(source.estimate_quality),
     attempts: finiteOrNull(source.attempts),
     measured,
@@ -379,6 +380,7 @@ function sanitizeDetail(source) {
   }
   return {
     call_id: stringOrNull(source.call_id),
+    group_ref: stringOrNull(source.group_ref),
     attempt_id: stringOrNull(source.attempt_id),
     predecessor_call_id: stringOrNull(source.predecessor_call_id),
     session_id: stringOrNull(source.session_id),
