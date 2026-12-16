@@ -4,6 +4,11 @@
  * captured at mount and replaced only when the operator changes the window.
  */
 import { useEffect, useMemo, useState, type ReactElement } from 'react'
+import {
+  addDaysToDateString,
+  dashboardDateToUtcMs,
+  formatDashboardDate,
+} from '../lib/usage-report-display'
 
 export type PromptCacheLoadError = 'prompt_cache_contract_unavailable'
 
@@ -918,34 +923,71 @@ function GroupCard({
 const SESSION_DIAGNOSTICS_ENDPOINT =
   '/api/shell/reports/usage/session-diagnostics'
 
-/** Session diagnostics accepts UTC calendar dates, not ISO instants. */
-function utcCalendarDate(instant: string): string | null {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(instant)) return instant
-  const parsed = Date.parse(instant)
-  if (!Number.isFinite(parsed)) return null
-  return new Date(parsed).toISOString().slice(0, 10)
+const MAX_ENVIRONMENT_LENGTH = 128
+
+/** Report `isBoundedFilterValue`: length 1..128, no `;`, no controls. */
+function isBoundedEnvironment(value: string): boolean {
+  if (
+    value.length < 1 ||
+    value.length > MAX_ENVIRONMENT_LENGTH ||
+    value.includes(';')
+  ) {
+    return false
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code <= 31 || code === 127) return false
+  }
+  return true
+}
+
+/**
+ * Inclusive `from` and exclusive `to` as America/New_York calendar dates.
+ * `to` is the end date only when `until` is that date's New York midnight.
+ */
+function dashboardCoveringDates(
+  since: string,
+  until: string
+): { from: string; to: string } | null {
+  const sinceMs = Date.parse(since)
+  const untilMs = Date.parse(until)
+  if (!Number.isFinite(sinceMs) || !Number.isFinite(untilMs)) return null
+  const from = formatDashboardDate(new Date(sinceMs))
+  const untilDate = formatDashboardDate(new Date(untilMs))
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(from) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(untilDate)
+  ) {
+    return null
+  }
+  const midnightMs = dashboardDateToUtcMs(untilDate)
+  if (!Number.isFinite(midnightMs)) return null
+  const to =
+    untilMs === midnightMs ? untilDate : addDaysToDateString(untilDate, 1)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(to)) return null
+  return { from, to }
+}
+
+/** parseCsv trims and percent-decodes, so a changed scalar is not one id. */
+function isExactSessionScalar(sessionId: string): boolean {
+  if (sessionId === '' || sessionId.trim() !== sessionId) return false
+  if (
+    sessionId.includes(',') ||
+    sessionId.includes('%') ||
+    /\s/.test(sessionId)
+  ) {
+    return false
+  }
+  try {
+    return decodeURIComponent(sessionId) === sessionId
+  } catch {
+    return false
+  }
 }
 
 function optionalWords(value: unknown): string {
   if (typeof value !== 'string' || value === '') return 'not recorded'
   return value
-}
-
-function diagnosticRowCount(body: unknown): number {
-  if (body === null || typeof body !== 'object') return 0
-  const record = body as {
-    sessionDiagnostics?: unknown
-    rows?: unknown
-    count?: unknown
-  }
-  if (Array.isArray(record.sessionDiagnostics)) {
-    return record.sessionDiagnostics.length
-  }
-  if (Array.isArray(record.rows)) return record.rows.length
-  if (typeof record.count === 'number' && Number.isFinite(record.count)) {
-    return record.count
-  }
-  return 0
 }
 
 function diagnosticRows(body: unknown): unknown[] {
@@ -954,6 +996,18 @@ function diagnosticRows(body: unknown): unknown[] {
   if (Array.isArray(record.sessionDiagnostics)) return record.sessionDiagnostics
   if (Array.isArray(record.rows)) return record.rows
   return []
+}
+
+function diagnosticRowMatchesRequest(
+  row: unknown,
+  sessionId: string,
+  environment: string
+): boolean {
+  if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+    return false
+  }
+  const record = row as { session_id?: unknown; environment?: unknown }
+  return record.session_id === sessionId && record.environment === environment
 }
 
 /** One visible token. Rejects objects, blanks, and control characters. */
@@ -1052,24 +1106,19 @@ function DetailCard({
 
   async function openSessionDiagnostics(): Promise<void> {
     const sessionId = detail.session_id
-    // A comma is the multi-value separator, so it is not one session id.
+    const covering = dashboardCoveringDates(since, until)
     if (
       typeof sessionId !== 'string' ||
-      sessionId === '' ||
-      sessionId.includes(',')
+      !isExactSessionScalar(sessionId) ||
+      !isBoundedEnvironment(environment) ||
+      covering === null
     ) {
       setSessionState({ status: 'unavailable' })
       return
     }
-    const from = utcCalendarDate(since)
-    const to = utcCalendarDate(until)
-    if (from === null || to === null) {
-      setSessionState({ status: 'unavailable' })
-      return
-    }
     const params = new URLSearchParams({
-      from,
-      to,
+      from: covering.from,
+      to: covering.to,
       session_id: sessionId,
       environment,
     })
@@ -1086,7 +1135,9 @@ function DetailCard({
         })
         return
       }
-      const rows = diagnosticRows(body)
+      const rows = diagnosticRows(body).filter((row) =>
+        diagnosticRowMatchesRequest(row, sessionId, environment)
+      )
       const lines = rows.flatMap((row) => {
         const line = sessionEvidenceLine(row)
         if (line === null) return []
@@ -1095,7 +1146,7 @@ function DetailCard({
       })
       setSessionState({
         status: 'ready',
-        summary: `Session ${sessionId} diagnostics ${diagnosticRowCount(body)}`,
+        summary: `Session ${sessionId} diagnostics ${rows.length}`,
         href,
         lines,
         callNote: callIdInDiagnosticRows(rows, detail.call_id)
@@ -1210,7 +1261,13 @@ export function PromptCachePanel({
   const shouldFetch = report === undefined && loadError === undefined
 
   useEffect(() => {
-    if (!shouldFetch || workloadKey === '') return
+    if (
+      !shouldFetch ||
+      workloadKey === '' ||
+      !isBoundedEnvironment(environment)
+    ) {
+      return
+    }
     const controller = new AbortController()
     let cancelled = false
     const requestedWorkloads = workloadKey.split(',')
@@ -1279,6 +1336,7 @@ export function PromptCachePanel({
       : undefined
   const loading =
     shouldFetch &&
+    isBoundedEnvironment(environment) &&
     workloadKey !== '' &&
     !(
       remote?.key === requestKey &&
@@ -1354,7 +1412,13 @@ export function PromptCachePanel({
   }, [visibleGroups, selectedKey, filters.provider, filters.model])
 
   const detailUrl = useMemo(() => {
-    if (!shouldFetch || selectedGroup === undefined) return null
+    if (
+      !shouldFetch ||
+      !isBoundedEnvironment(environment) ||
+      selectedGroup === undefined
+    ) {
+      return null
+    }
     return promptCacheDetailUrl(
       range.since,
       range.until,
@@ -1529,8 +1593,6 @@ export function PromptCachePanel({
       </p>
       {contractMissing ? (
         <p>The published report is unavailable.</p>
-      ) : otherError !== undefined ? (
-        <p>Report error {otherError}</p>
       ) : (
         <>
           <div role='group' aria-label='Workload'>
@@ -1670,6 +1732,7 @@ export function PromptCachePanel({
               ))}
             </select>
           </label>
+          {otherError !== undefined ? <p>Report error {otherError}</p> : null}
           {showGroups
             ? coverageRows.map((row) => (
                 <div
@@ -1738,7 +1801,8 @@ export function PromptCachePanel({
             ))
           ) : loading ? (
             <p>loading</p>
-          ) : (
+          ) : otherError !== undefined ||
+            !isBoundedEnvironment(environment) ? null : (
             <p>
               {emptyVisibleMessage(
                 filters,
