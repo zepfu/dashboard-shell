@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -15,6 +15,8 @@ const { REPORT_DB_STATEMENT_TIMEOUT_MS } = __envTestHelpers
 const { resetQueryReportDatabaseTestImpl, setQueryReportDatabaseTestImpl } =
   __usageReportTestHelpers
 
+const LIVE_48H_REPORT_PATH =
+  '/tmp/grok-goal-abdf74997de6/implementer/live-48h-a.json'
 const fixturePath = fileURLToPath(
   new URL('./prompt-cache-report.fixture.json', import.meta.url)
 )
@@ -262,6 +264,45 @@ describe('prompt cache report API', () => {
     expect(calls).toHaveLength(1)
   })
 
+  test('forwards group_limit independently of the detail limit', async () => {
+    const calls: unknown[][] = []
+    setQueryReportDatabaseTestImpl(async (_sql: string, values: unknown) => {
+      calls.push(Array.isArray(values) ? values : [])
+      return { rows: [{ report: fixture }] }
+    })
+    process.env.PROMPT_CACHE_REPORT_SQL = await writeSqlFile(
+      tmpdir(),
+      'select $1::jsonb as report;\n'
+    )
+    const base =
+      '/api/shell/reports/prompt-cache?since=2026-12-15T12:00:00.000Z&until=2026-12-16T12:00:00.000Z&environment=litellm-alpha'
+    const accepted = await request(`${base}&limit=200&group_limit=1000`)
+    expect(accepted.status).toBe(200)
+    const forwarded = JSON.parse(String(calls[0]?.[0])) as Record<
+      string,
+      unknown
+    >
+    expect(forwarded.limit).toBe(200)
+    expect(forwarded.group_limit).toBe(1000)
+    expect(forwarded.limit).not.toBe(forwarded.group_limit)
+
+    const omitted = await request(base)
+    expect(omitted.status).toBe(200)
+    const omittedFilter = JSON.parse(String(calls[1]?.[0])) as Record<
+      string,
+      unknown
+    >
+    expect(omittedFilter.limit).toBe(50)
+    expect(omittedFilter).not.toHaveProperty('group_limit')
+
+    for (const groupLimit of ['2001', '0']) {
+      const rejected = await request(`${base}&group_limit=${groupLimit}`)
+      expect(rejected.status).toBe(400)
+      expect(rejected.body).toBe('{"error":"invalid_filter"}')
+    }
+    expect(calls).toHaveLength(2)
+  })
+
   test('sanitize keeps the route object, boolean follow-up, and drops secrets', () => {
     const poisoned = structuredClone(fixture)
     poisoned.details[0].prompt = 'SECRET PROMPT'
@@ -309,8 +350,10 @@ describe('prompt cache report API', () => {
     expect(sanitized.details[0]).not.toHaveProperty('api_key')
     expect(sanitized.details[0]).not.toHaveProperty('trace_id')
     expect(sanitized.details[0]).not.toHaveProperty('counts')
-    expect(sanitized.groups[0]?.group_ref).toBe('group-public-1')
-    expect(sanitized.details[0]?.group_ref).toBe('detail-public-1')
+    expect(sanitized.groups[0]?.group_ref).toBe(
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    )
+    expect(sanitized.details[0]?.group_ref).toBe(sanitized.groups[0]?.group_ref)
     expect(JSON.stringify(sanitized.groups[0]?.group_ref)).not.toContain(
       'SECRET'
     )
@@ -319,36 +362,40 @@ describe('prompt cache report API', () => {
     )
   })
 
-  test('round-trips a supplied group_ref and rejects a non-string', () => {
+  test('keeps an md5 group_ref and does not echo other strings', () => {
     const report = structuredClone(fixture)
-    report.groups[0].group_ref = 'group-public-supplied'
+    const groupRef = '0123456789abcdef0123456789abcdef'
+    report.groups[0].group_ref = groupRef
     report.groups[0].prompt = 'SECRET PROMPT'
     report.groups[0].api_key = 'sk-secret'
-    report.details[0].group_ref = 'detail-public-supplied'
+    report.details[0].group_ref = groupRef
     report.details[0].prompt = 'SECRET PROMPT'
     report.details[0].api_key = 'sk-secret'
     const sanitized = sanitizePromptCacheReport(report)
-    expect(sanitized.groups[0]?.group_ref).toBe('group-public-supplied')
-    expect(sanitized.details[0]?.group_ref).toBe('detail-public-supplied')
+    expect(sanitized.groups[0]?.group_ref).toBe(groupRef)
+    expect(sanitized.details[0]?.group_ref).toBe(groupRef)
     expect(sanitized.groups[0]).not.toHaveProperty('prompt')
     expect(sanitized.groups[0]).not.toHaveProperty('api_key')
     expect(sanitized.details[0]).not.toHaveProperty('prompt')
     expect(sanitized.details[0]).not.toHaveProperty('api_key')
     const body = JSON.stringify(sanitized)
-    expect(body).toContain('group-public-supplied')
-    expect(body).toContain('detail-public-supplied')
+    expect(body).toContain(groupRef)
     expect(body).not.toContain('SECRET PROMPT')
     expect(body).not.toContain('sk-secret')
 
     delete report.groups[1].group_ref
-    delete report.details[0].group_ref
-    report.groups[0].group_ref = 12
+    report.groups[0].group_ref = 'group-public-supplied'
     report.groups[2].group_ref = { id: 'invented' }
+    report.details[0].group_ref = 'ABCDEFABCDEFABCDEFABCDEFABCDEFAB'
     const rejected = sanitizePromptCacheReport(report)
     expect(rejected.groups[0]?.group_ref).toBeNull()
     expect(rejected.groups[1]?.group_ref).toBeNull()
     expect(rejected.groups[2]?.group_ref).toBeNull()
     expect(rejected.details[0]?.group_ref).toBeNull()
+    const rejectedBody = JSON.stringify(rejected)
+    expect(rejectedBody).not.toContain('group-public-supplied')
+    expect(rejectedBody).not.toContain('ABCDEFABCDEFABCDEFABCDEFABCDEFAB')
+    expect(rejectedBody).not.toContain('invented')
   })
 
   test('round-trips published summary, attempt id, and gap counts', () => {
@@ -365,8 +412,17 @@ describe('prompt cache report API', () => {
     expect(sanitized.summary).toMatchObject({
       attempts: 11,
       measured: 7,
+      conflict_attempts: null,
       prefix_change_measured: 2,
       unexplained_prefix_changes: 1,
+    })
+    expect(sanitized.summary?.conflict_attempts).not.toBe(0)
+    expect(sanitized.groups[0]?.group_ref).toMatch(/^[0-9a-f]{32}$/)
+    expect(sanitized.details[0]?.group_ref).toBe(sanitized.groups[0]?.group_ref)
+    expect(sanitized.coverage.group_reference).toEqual({
+      algorithm: 'md5-postgresql-jsonb-text-v1',
+      join: 'group_ref',
+      fields: ['provider', 'model'],
     })
     expect(sanitized.details[0]).toMatchObject({
       call_id: 'call-9',
@@ -419,6 +475,7 @@ describe('prompt cache report API', () => {
       groups_returned: null,
       details_total: null,
       details_returned: null,
+      conflict_attempts: null,
       prefix_change_measured: null,
       unexplained_prefix_changes: null,
     })
@@ -426,6 +483,8 @@ describe('prompt cache report API', () => {
     expect(partial.summary?.hits).not.toBe(0)
     expect(partial.summary?.prefix_change_measured).not.toBe(0)
     expect(partial.summary?.unexplained_prefix_changes).not.toBe(0)
+    expect(partial.summary?.conflict_attempts).toBeNull()
+    expect(partial.summary?.conflict_attempts).not.toBe(0)
 
     report.summary = structuredClone(fixture.summary)
     report.coverage.gaps = [
@@ -519,4 +578,46 @@ describe('prompt cache report API', () => {
     expect(failed.body).not.toContain('postgresql://')
     expect(failed.body).not.toContain('select')
   })
+
+  test.skipIf(!existsSync(LIVE_48H_REPORT_PATH))(
+    'sanitizes the recorded 48h prompt-cache body',
+    async () => {
+      const raw = JSON.parse(await readFile(LIVE_48H_REPORT_PATH, 'utf8'))
+      const sanitized = sanitizePromptCacheReport(raw)
+      expect(sanitized.summary).toMatchObject({
+        attempts: 11444,
+        measured: 11015,
+        hits: 10766,
+        misses: 249,
+        unknown: 63,
+        ineligible: 0,
+        groups_total: 145,
+        groups_returned: 145,
+        details_total: 249,
+        details_returned: 200,
+        conflict_attempts: 0,
+        prefix_change_measured: null,
+        unexplained_prefix_changes: null,
+      })
+      expect(sanitized.groups).toHaveLength(145)
+      expect(sanitized.details).toHaveLength(200)
+      const groupRefs = new Set(
+        sanitized.groups.map((group) => group.group_ref)
+      )
+      expect(groupRefs.size).toBe(145)
+      for (const detail of sanitized.details) {
+        expect(groupRefs.has(detail.group_ref)).toBe(true)
+      }
+      expect(sanitized.coverage.completeness).toBe('truncated')
+      expect(sanitized.coverage.truncation).toEqual({
+        groups: false,
+        details: true,
+      })
+      expect(sanitized.coverage.group_reference).toMatchObject({
+        algorithm: 'md5-postgresql-jsonb-text-v1',
+        join: 'group_ref',
+      })
+      expect(sanitized.coverage.group_reference?.fields).toHaveLength(22)
+    }
+  )
 })

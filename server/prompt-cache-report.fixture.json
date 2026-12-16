@@ -6,7 +6,7 @@
   "groups": [
     {
       "provider": "muse",
-      "group_ref": "group-public-1",
+      "group_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "model": "muse-2",
       "endpoint": "chat",
       "workload": "ordinary",
@@ -166,13 +166,14 @@
     "groups_returned": 3,
     "details_total": 1,
     "details_returned": 1,
+    "conflict_attempts": null,
     "prefix_change_measured": 2,
     "unexplained_prefix_changes": 1
   },
   "details": [
     {
       "call_id": "call-9",
-      "group_ref": "detail-public-1",
+      "group_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "attempt_id": "attempt-9",
       "predecessor_call_id": "call-8",
       "session_id": "sess-1",
@@ -231,6 +232,11 @@
     "scanned_in_window": 11,
     "counted_sends": 9,
     "predecessor_context_rows": 2,
+    "group_reference": {
+      "algorithm": "md5-postgresql-jsonb-text-v1",
+      "join": "group_ref",
+      "fields": ["provider", "model"]
+    },
     "ordinary_baseline_workloads": ["ordinary"],
     "excluded_from_ordinary_baseline": [
       "validation",
