@@ -11,7 +11,7 @@ export interface ProviderCurrentStats {
   totalTokens?: number
   avgP95: number
   avgErrPct: number
-  /** Summed cache tokens / summed input tokens, as a percent. Null if input is absent. */
+  /** Summed cache reads / summed measured cache input, as a percent. Null if that input is absent. */
   avgCachePct: number | null
   /** Burn = avg daily spend = totalCost / periodDays. */
   burn: number | null
@@ -25,9 +25,11 @@ function summedCachePercent(rows: readonly ModelRow[]): number | null {
   let cached = 0
   let input = 0
   for (const row of rows) {
-    const tokensIn = row.tokens_in
+    const measuredInput = row.cache_measured_input
     const cacheToks = row.cache_toks
-    if (typeof tokensIn !== 'number' || !Number.isFinite(tokensIn)) return null
+    if (typeof measuredInput !== 'number' || !Number.isFinite(measuredInput)) {
+      return null
+    }
     if (
       typeof cacheToks !== 'number' ||
       !Number.isFinite(cacheToks) ||
@@ -35,7 +37,7 @@ function summedCachePercent(rows: readonly ModelRow[]): number | null {
     ) {
       return null
     }
-    input += tokensIn
+    input += measuredInput
     cached += cacheToks
   }
   return cachePercentFromTokenSums(cached, input)

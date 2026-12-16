@@ -60,6 +60,12 @@ export interface ModelRow {
   /** Labelled reference estimate. It is not added to cost_usd. */
   reference_pricing?: ReferencePricingDetail
   cache_pct?: number
+  /**
+   * Denominator for cache_pct and cache_toks. Not tokens_in.
+   * Unpublished when any contributing read or measured input is missing.
+   * Explicit 0 stays 0. Cache writes are excluded.
+   */
+  cache_measured_input?: number
   cache_miss_pct?: number
   cache_miss_usd_cost?: number
   reasoning_reported?: number
@@ -182,7 +188,7 @@ function countWeightedLatencyMs(
   return Math.max(0, ...rows.map((row) => row[fallbackField]))
 }
 
-/** Unknown when any row lacks a measured read or input. Explicit 0 stays 0. */
+/** Unknown when any row lacks a measured read or measured cache input. Explicit 0 stays 0. */
 function coveredCacheReads(
   rows: readonly ModelRow[]
 ): { reads: number; input: number } | undefined {
@@ -194,13 +200,13 @@ function coveredCacheReads(
       typeof row.cache_toks !== 'number' ||
       !Number.isFinite(row.cache_toks) ||
       row.cache_toks < 0 ||
-      typeof row.tokens_in !== 'number' ||
-      !Number.isFinite(row.tokens_in)
+      typeof row.cache_measured_input !== 'number' ||
+      !Number.isFinite(row.cache_measured_input)
     ) {
       return undefined
     }
     reads += row.cache_toks
-    input += row.tokens_in
+    input += row.cache_measured_input
   }
   return { reads, input }
 }
@@ -332,6 +338,7 @@ export function aggregateRows(
         ? Math.round((weightedErrorTotal / errorRequestTotal) * 10) / 10
         : undefined,
     cost_usd: persistedCostRows.length > 0 ? cost : null,
+    cache_measured_input: coveredCache?.input,
     cache_pct:
       coveredCache === undefined
         ? undefined

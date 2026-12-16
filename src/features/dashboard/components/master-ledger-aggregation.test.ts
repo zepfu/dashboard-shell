@@ -2,8 +2,10 @@
  * Wave 4 (P05-F04, P05-F05) — master-ledger-aggregation unit tests (RED phase).
  */
 import { expect, test } from 'vitest'
+import { cachePctFromTokens } from '../lib/ledger-math'
 import {
   _aggregateRowsForTest,
+  aggregateRows,
   _sumSparkForTest,
   type ModelRow,
 } from './master-ledger-aggregation'
@@ -117,4 +119,143 @@ test('test_aggregateRows_preserves_unavailable_and_measured_zero_tokens', () => 
   )
   expect(unavailable.tokens_in).toBeUndefined()
   expect(unavailable.tokens_out).toBeUndefined()
+})
+
+const cacheRollupOverrides = {
+  ledgerLevel: 'provider' as const,
+  ledgerId: 'provider:anthropic',
+  ledgerLabel: 'Anthropic',
+  providerKey: 'anthropic',
+  childCount: 2,
+  exactModelCount: 2,
+  isExpandable: true,
+}
+
+test('cache rollups use measured cache input instead of tokens_in', () => {
+  const reads40 = makeRow({
+    model: 'reads-40',
+    tokens_in: 200,
+    tokens_out: 7,
+    requests: 2,
+    cost_usd: 1,
+    cache_toks: 40,
+    cache_measured_input: 100,
+    cache_writes: 8,
+  })
+  const reads189 = makeRow({
+    model: 'reads-189',
+    tokens_in: 514,
+    tokens_out: 9,
+    requests: 3,
+    cost_usd: 2,
+    cache_toks: 189,
+    cache_measured_input: 375,
+    cache_writes: 0,
+  })
+
+  const model = aggregateRows([reads40, reads189], {
+    ...cacheRollupOverrides,
+    ledgerLevel: 'model',
+    ledgerId: 'model:anthropic:claude',
+    ledgerLabel: 'claude',
+  })
+  expect(model.tokens_in).toBe(714)
+  expect(model.tokens_out).toBe(16)
+  expect(model.requests).toBe(5)
+  expect(model.cost_usd).toBe(3)
+  expect(model.cache_writes).toBe(8)
+  expect(model.cache_toks).toBe(229)
+  expect(model.cache_toks).not.toBe(229 + 8)
+  expect(model.cache_measured_input).toBe(475)
+  expect(model.cache_pct).toBe(cachePctFromTokens(229, 475))
+  expect(model.cache_pct).not.toBe(cachePctFromTokens(229, 714))
+
+  const single = aggregateRows([reads40], {
+    ...cacheRollupOverrides,
+    childCount: 1,
+    exactModelCount: 1,
+  })
+  expect(single.tokens_in).toBe(200)
+  expect(single.tokens_out).toBe(7)
+  expect(single.requests).toBe(2)
+  expect(single.cost_usd).toBe(1)
+  expect(single.cache_writes).toBe(8)
+  expect(single.cache_toks).toBe(40)
+  expect(single.cache_measured_input).toBe(100)
+  expect(single.cache_pct).toBe(40)
+  expect(single.cache_pct).not.toBe(20)
+
+  const family = aggregateRows([model], {
+    ...cacheRollupOverrides,
+    ledgerLevel: 'family',
+    ledgerId: 'family:anthropic:claude',
+    ledgerLabel: 'Claude',
+    childCount: 1,
+    exactModelCount: 1,
+  })
+  const provider = aggregateRows([family], cacheRollupOverrides)
+  expect(provider.cache_measured_input).toBe(475)
+  expect(provider.cache_toks).toBe(229)
+  expect(provider.tokens_in).toBe(714)
+  expect(provider.tokens_out).toBe(16)
+  expect(provider.requests).toBe(5)
+  expect(provider.cost_usd).toBe(3)
+  expect(provider.cache_writes).toBe(8)
+  expect(provider.cache_pct).toBe(cachePctFromTokens(229, 475))
+  expect(provider.cache_pct).not.toBe(cachePctFromTokens(229, 714))
+})
+
+test('a missing measured cache input unpublishes cache totals only', () => {
+  const aggregated = aggregateRows(
+    [
+      makeRow({
+        tokens_in: 200,
+        tokens_out: 4,
+        requests: 2,
+        cost_usd: 1,
+        cache_toks: 40,
+        cache_measured_input: undefined,
+        cache_writes: 1,
+      }),
+      makeRow({
+        tokens_in: 50,
+        tokens_out: 6,
+        requests: 3,
+        cost_usd: 3,
+        cache_toks: 10,
+        cache_measured_input: 50,
+        cache_writes: 2,
+      }),
+    ],
+    cacheRollupOverrides
+  )
+
+  expect(aggregated.cache_toks).toBeUndefined()
+  expect(aggregated.cache_pct).toBeUndefined()
+  expect(aggregated.cache_measured_input).toBeUndefined()
+  expect(aggregated.tokens_in).toBe(250)
+  expect(aggregated.tokens_out).toBe(10)
+  expect(aggregated.requests).toBe(5)
+  expect(aggregated.cost_usd).toBe(4)
+  expect(aggregated.cache_writes).toBe(3)
+})
+
+test('an explicit zero measured cache input stays zero', () => {
+  const aggregated = aggregateRows(
+    [
+      makeRow({
+        tokens_in: 200,
+        cache_toks: 0,
+        cache_measured_input: 0,
+        cache_writes: 0,
+      }),
+    ],
+    { ...cacheRollupOverrides, childCount: 1, exactModelCount: 1 }
+  )
+
+  expect(aggregated.cache_toks).toBe(0)
+  expect(aggregated.cache_measured_input).toBe(0)
+  expect(aggregated.cache_writes).toBe(0)
+  expect(aggregated.cache_pct).toBeUndefined()
+  expect(aggregated.tokens_in).toBe(200)
 })
