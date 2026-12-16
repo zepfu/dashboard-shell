@@ -26,8 +26,8 @@ export interface PromptCacheRoute {
 }
 
 export interface PromptCacheGroup {
-  provider: string
-  model: string
+  provider: string | null
+  model: string | null
   alias: string | null
   endpoint?: string | null
   account_scope?: string | null
@@ -84,7 +84,7 @@ export interface PromptCacheDetail {
   call_id: string
   attempt_id?: string | null
   predecessor_call_id: string | null
-  session_id: string
+  session_id: string | null
   gap_seconds: number | null
   outcome: string
   miss_reason: string | null
@@ -452,6 +452,12 @@ function promptCacheRequestUrl(
   return `${PROMPT_CACHE_ENDPOINT}?${params.toString()}`
 }
 
+/** A missing identity is omitted. Empty and the literal "null" are not filters. */
+function promptCacheFilterValue(value: unknown): string | null {
+  if (typeof value !== 'string' || value === '' || value === 'null') return null
+  return value
+}
+
 function promptCacheDetailUrl(
   since: string,
   until: string,
@@ -462,20 +468,24 @@ function promptCacheDetailUrl(
     since,
     until,
     environment,
-    workload: group.workload,
     details: 'true',
     group_limit: PROMPT_CACHE_GROUP_LIMIT,
     limit: PROMPT_CACHE_DETAIL_LIMIT,
+  })
+  const filters: Record<string, unknown> = {
     provider: group.provider,
     model: group.model,
-    endpoint: group.endpoint ?? '',
+    endpoint: group.endpoint,
     phase: group.phase,
-  })
-  if (group.alias != null) params.set('alias', group.alias)
-  if (group.account_scope != null) {
-    params.set('account_scope', group.account_scope)
+    workload: group.workload,
+    alias: group.alias,
+    account_scope: group.account_scope,
+    revision: group.revision,
   }
-  if (group.revision != null) params.set('revision', group.revision)
+  for (const [key, value] of Object.entries(filters)) {
+    const filter = promptCacheFilterValue(value)
+    if (filter !== null) params.set(key, filter)
+  }
   return `${PROMPT_CACHE_ENDPOINT}?${params.toString()}`
 }
 
@@ -708,21 +718,35 @@ function nullFilterOmitted(group: PromptCacheGroup): boolean {
   )
 }
 
+function detailMissListLimited(
+  report: PromptCacheReport,
+  group: PromptCacheGroup
+): boolean {
+  if (report.coverage?.truncation?.details === true) return true
+  if (typeof group.group_ref !== 'string' || group.group_ref === '') {
+    return false
+  }
+  if (typeof group.misses !== 'number' || !(group.misses > 0)) return false
+  return !report.details.some((detail) => detail.group_ref === group.group_ref)
+}
+
 function detailSelection(
   report: PromptCacheReport,
   group: PromptCacheGroup,
   nullFiltersAreUnscoped: boolean
-): { details: PromptCacheDetail[]; ambiguous: boolean } {
+): { details: PromptCacheDetail[]; ambiguous: boolean; limited: boolean } {
+  const limited = detailMissListLimited(report, group)
   const misses = report.details.filter((detail) => detail.outcome === 'miss')
   if (typeof group.group_ref === 'string' && group.group_ref !== '') {
     return {
       details: misses.filter((detail) => detail.group_ref === group.group_ref),
       ambiguous: false,
+      limited,
     }
   }
   const unique = detailResponseIsUnique(report, group)
   if (nullFiltersAreUnscoped && nullFilterOmitted(group) && !unique) {
-    return { details: [], ambiguous: true }
+    return { details: [], ambiguous: true, limited }
   }
   if (unique) {
     return {
@@ -731,13 +755,16 @@ function detailSelection(
           !detailIsFullyIdentified(detail) || sameIdentity(detail, group)
       ),
       ambiguous: false,
+      limited,
     }
   }
   const identified = misses.filter(
     (detail) => detailIsFullyIdentified(detail) && sameIdentity(detail, group)
   )
-  if (identified.length > 0) return { details: identified, ambiguous: false }
-  return { details: [], ambiguous: true }
+  if (identified.length > 0) {
+    return { details: identified, ambiguous: false, limited }
+  }
+  return { details: [], ambiguous: true, limited }
 }
 
 function groupKey(group: PromptCacheGroup): string {
@@ -774,7 +801,11 @@ function attemptText(attemptId: string | null | undefined): string | null {
 
 function detailLinkLabel(detail: PromptCacheDetail): string {
   const attempt = attemptText(detail.attempt_id)
-  const base = `Session ${detail.session_id} call ${detail.call_id}`
+  const session =
+    typeof detail.session_id === 'string'
+      ? `Session ${detail.session_id}`
+      : 'session not recorded'
+  const base = `${session} call ${detail.call_id}`
   return attempt === null ? base : `${base} ${attempt}`
 }
 
@@ -819,8 +850,8 @@ function GroupCard({
   return (
     <article
       aria-label={`${group.provider} ${group.model}`}
-      data-provider={group.provider}
-      data-model={group.model}
+      data-provider={group.provider ?? undefined}
+      data-model={group.model ?? undefined}
       data-workload={group.workload}
       style={{ borderTop: '1px solid var(--border)', padding: '6px 0' }}
     >
@@ -917,6 +948,94 @@ function diagnosticRowCount(body: unknown): number {
   return 0
 }
 
+function diagnosticRows(body: unknown): unknown[] {
+  if (body === null || typeof body !== 'object') return []
+  const record = body as { sessionDiagnostics?: unknown; rows?: unknown }
+  if (Array.isArray(record.sessionDiagnostics)) return record.sessionDiagnostics
+  if (Array.isArray(record.rows)) return record.rows
+  return []
+}
+
+/** One visible token. Rejects objects, blanks, and control characters. */
+function safeEvidenceToken(value: unknown, maxLength: number): string | null {
+  if (typeof value !== 'string' || value === '' || value.length > maxLength) {
+    return null
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) <= 31) return null
+  }
+  return value
+}
+
+function diagnosticFlagNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const names: string[] = []
+  for (const entry of value) {
+    const name = safeEvidenceToken(entry, 48)
+    if (name === null || !/^[A-Za-z][A-Za-z0-9_.:-]*$/.test(name)) continue
+    names.push(name)
+  }
+  return names
+}
+
+interface SessionEvidenceLine {
+  provider: string | null
+  model: string | null
+  whenLabel: string | null
+  flags: string[]
+}
+
+function sessionEvidenceLine(row: unknown): SessionEvidenceLine | null {
+  if (row === null || typeof row !== 'object' || Array.isArray(row)) return null
+  const record = row as Record<string, unknown>
+  const start = safeEvidenceToken(record.start_time, 40)
+  const created = safeEvidenceToken(record.created_at, 40)
+  return {
+    provider: safeEvidenceToken(record.provider, 128),
+    model: safeEvidenceToken(record.model, 128),
+    whenLabel:
+      start !== null
+        ? `start_time ${start}`
+        : created !== null
+          ? `created_at ${created}`
+          : null,
+    flags: diagnosticFlagNames(record.diagnostic_flags),
+  }
+}
+
+function sessionEvidenceText(line: SessionEvidenceLine): string | null {
+  const parts = [
+    line.provider !== null ? `Provider ${line.provider}` : null,
+    line.model !== null ? `Model ${line.model}` : null,
+    line.whenLabel,
+    line.flags.length > 0 ? `flags ${line.flags.join(' ')}` : null,
+  ].filter((part): part is string => part !== null)
+  return parts.length > 0 ? parts.join(' ') : null
+}
+
+function callIdInDiagnosticRows(
+  rows: readonly unknown[],
+  callId: string
+): boolean {
+  return rows.some((row) => {
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+      return false
+    }
+    return (row as { litellm_call_id?: unknown }).litellm_call_id === callId
+  })
+}
+
+type SessionDiagnosticState =
+  | { status: 'unavailable' }
+  | { status: 'error'; message: string }
+  | {
+      status: 'ready'
+      summary: string
+      href: string
+      lines: string[]
+      callNote: string
+    }
+
 function DetailCard({
   detail,
   since,
@@ -928,45 +1047,66 @@ function DetailCard({
   until: string
   environment: string
 }): ReactElement {
-  const [sessionResult, setSessionResult] = useState<string | null>(null)
+  const [sessionState, setSessionState] =
+    useState<SessionDiagnosticState | null>(null)
 
   async function openSessionDiagnostics(): Promise<void> {
+    const sessionId = detail.session_id
     // A comma is the multi-value separator, so it is not one session id.
-    if (detail.session_id.includes(',')) {
-      setSessionResult('diagnostics unavailable')
+    if (
+      typeof sessionId !== 'string' ||
+      sessionId === '' ||
+      sessionId.includes(',')
+    ) {
+      setSessionState({ status: 'unavailable' })
       return
     }
     const from = utcCalendarDate(since)
     const to = utcCalendarDate(until)
     if (from === null || to === null) {
-      setSessionResult('diagnostics unavailable')
+      setSessionState({ status: 'unavailable' })
       return
     }
     const params = new URLSearchParams({
       from,
       to,
-      session_id: detail.session_id,
+      session_id: sessionId,
       environment,
     })
+    const href = `${SESSION_DIAGNOSTICS_ENDPOINT}?${params.toString()}`
     try {
-      const response = await fetch(
-        `${SESSION_DIAGNOSTICS_ENDPOINT}?${params.toString()}`,
-        { headers: { Accept: 'application/json' } }
-      )
+      const response = await fetch(href, {
+        headers: { Accept: 'application/json' },
+      })
       const body = await readResponseJson(response)
       if (!response.ok) {
-        setSessionResult(
-          `Session ${detail.session_id} error ${readErrorCode(body, response.status)}`
-        )
+        setSessionState({
+          status: 'error',
+          message: `Session ${sessionId} error ${readErrorCode(body, response.status)}`,
+        })
         return
       }
-      setSessionResult(
-        `Session ${detail.session_id} diagnostics ${diagnosticRowCount(body)}`
-      )
+      const rows = diagnosticRows(body)
+      const lines = rows.flatMap((row) => {
+        const line = sessionEvidenceLine(row)
+        if (line === null) return []
+        const text = sessionEvidenceText(line)
+        return text === null ? [] : [text]
+      })
+      setSessionState({
+        status: 'ready',
+        summary: `Session ${sessionId} diagnostics ${diagnosticRowCount(body)}`,
+        href,
+        lines,
+        callNote: callIdInDiagnosticRows(rows, detail.call_id)
+          ? 'call id matches litellm_call_id'
+          : 'the call was not in the scoped sample',
+      })
     } catch {
-      setSessionResult(
-        `Session ${detail.session_id} error session_diagnostics_fetch_failed`
-      )
+      setSessionState({
+        status: 'error',
+        message: `Session ${sessionId} error session_diagnostics_fetch_failed`,
+      })
     }
   }
 
@@ -1004,7 +1144,11 @@ function DetailCard({
       <p>Attributed cause {optionalWords(detail.attributed_cause)}</p>
       <p>Uncertainty {optionalWords(detail.uncertainty)}</p>
       <p>Observed difference {optionalWords(detail.observed_difference)}</p>
-      <p>Session {detail.session_id}</p>
+      <p>
+        {typeof detail.session_id === 'string'
+          ? `Session ${detail.session_id}`
+          : 'session not recorded'}
+      </p>
       <button
         type='button'
         aria-label={detailLinkLabel(detail)}
@@ -1014,7 +1158,20 @@ function DetailCard({
       >
         Open session
       </button>
-      {sessionResult !== null ? <p>{sessionResult}</p> : null}
+      {sessionState?.status === 'unavailable' ? (
+        <p>diagnostics unavailable</p>
+      ) : null}
+      {sessionState?.status === 'error' ? <p>{sessionState.message}</p> : null}
+      {sessionState?.status === 'ready' ? (
+        <>
+          <p>{sessionState.summary}</p>
+          {sessionState.lines.map((line, index) => (
+            <p key={`${index}:${line}`}>{line}</p>
+          ))}
+          <p>{sessionState.callNote}</p>
+          <a href={sessionState.href}>Session diagnostics</a>
+        </>
+      ) : null}
       <p>Start time {detail.timing?.start_time ?? 'not recorded'}</p>
       <p>Route flags {trueRouteFlags(detail.route).join(', ') || 'none'}</p>
     </article>
@@ -1253,6 +1410,7 @@ export function PromptCachePanel({
   const detailView = ((): {
     details: PromptCacheDetail[]
     ambiguous: boolean
+    limited: boolean
     loading: boolean
     error?: string
   } => {
@@ -1261,7 +1419,7 @@ export function PromptCachePanel({
       activeReport === null ||
       loadError !== undefined
     ) {
-      return { details: [], ambiguous: false, loading: false }
+      return { details: [], ambiguous: false, limited: false, loading: false }
     }
     if (!shouldFetch) {
       return {
@@ -1270,12 +1428,13 @@ export function PromptCachePanel({
       }
     }
     if (detailUrl === null || detailRemote?.key !== detailUrl) {
-      return { details: [], ambiguous: false, loading: true }
+      return { details: [], ambiguous: false, limited: false, loading: true }
     }
     if (detailRemote.status === 'error') {
       return {
         details: [],
         ambiguous: false,
+        limited: false,
         loading: false,
         error: detailRemote.code,
       }
@@ -1600,6 +1759,9 @@ export function PromptCachePanel({
           ) : null}
           {showGroups && detailView.ambiguous ? (
             <p>detail scope is not unique</p>
+          ) : null}
+          {showGroups && detailView.limited ? (
+            <p>The miss list is limited.</p>
           ) : null}
           {showGroups && detailView.details.length > 0 ? (
             <div aria-label='Miss drill-down'>
