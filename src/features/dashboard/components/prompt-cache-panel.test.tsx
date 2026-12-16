@@ -131,14 +131,16 @@ test('muse cost is unavailable and the subagent row shows 0.12', async () => {
   expect(grok).toHaveTextContent('Baseline true')
 })
 
-test('empty groups show no traffic and no fake zero rate', () => {
+test('empty ordinary baseline says there is no ordinary baseline traffic', () => {
   renderPanel({
     ...fixture,
     groups: [],
     details: [],
   })
 
-  expect(screen.getByText('no traffic')).toBeTruthy()
+  expect(screen.getByText('no ordinary baseline traffic')).toBeTruthy()
+  expect(screen.queryByText('no traffic')).toBeNull()
+  expect(screen.queryByText(/window has no traffic/i)).toBeNull()
   expect(screen.queryByTestId('request-hit-rate')).toBeNull()
   expect(screen.queryByText('0/0')).toBeNull()
   expect(screen.queryByText('0%')).toBeNull()
@@ -397,7 +399,8 @@ test('published report unavailable invents no cache numbers', () => {
 
 test('null report does not fetch', () => {
   renderPanel(null)
-  expect(screen.getByText('no traffic')).toBeTruthy()
+  expect(screen.getByText('no ordinary baseline traffic')).toBeTruthy()
+  expect(screen.queryByText('no traffic')).toBeNull()
   expect(screen.queryByTestId('request-hit-rate')).toBeNull()
 })
 
@@ -784,8 +787,9 @@ test('opening a session fetches diagnostics without rendering secrets', async ()
     .find((url) => url.includes('session-diagnostics'))
   const parsed = new URL(diagnosticUrl ?? '', 'http://localhost')
   expect(parsed.searchParams.get('session_id')).toBe('sess-1')
-  expect(parsed.searchParams.get('from')).toBe('2026-12-15T12:00:00.000Z')
-  expect(parsed.searchParams.get('to')).toBe(NOW)
+  expect(parsed.searchParams.get('from')).toBe('2026-12-15')
+  expect(parsed.searchParams.get('to')).toBe('2026-12-16')
+  expect(parsed.searchParams.get('environment')).toBe('litellm-alpha')
   expect(document.body.textContent).not.toContain('SECRET_PROMPT')
   expect(document.body.textContent).not.toContain('SECRET_MESSAGE')
   expect(document.body.textContent).not.toContain('sk-SECRET')
@@ -1003,7 +1007,247 @@ test('truncated details keep the selected group_ref call id and the limited slic
   expect(screen.queryByRole('article', { name: 'Call right-call' })).toBeNull()
   expect(document.body.textContent).not.toContain('sess-right')
   const slice = screen.getByTestId('prompt-cache-limited-slice')
-  expect(slice).toHaveTextContent('limited slice')
+  expect(slice).not.toHaveTextContent('limited slice')
+  expect(slice).toHaveTextContent('The miss list is limited')
+  expect(slice).toHaveTextContent('Details 200/249')
   expect(slice).toHaveTextContent('Groups 2/2')
+  expect(slice).not.toHaveTextContent('Measured')
   expect(document.body.textContent?.toLowerCase()).not.toContain('full miss')
+})
+
+test('unknown and synthetic stay off ordinary until their controls are selected', async () => {
+  const user = userEvent.setup()
+  const unknownGroup: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    provider: 'shadow',
+    model: 'shadow-model',
+    workload: 'unknown',
+    baseline: false,
+  }
+  const syntheticGroup: PromptCacheGroup = {
+    ...unknownGroup,
+    provider: 'synth',
+    model: 'synth-model',
+    workload: 'synthetic',
+    baseline: true,
+  }
+  renderPanel({
+    ...fixture,
+    groups: [unknownGroup, syntheticGroup],
+    details: [],
+    summary: {
+      measured: 145,
+      hits: 10,
+      misses: 20,
+      groups_total: 2,
+      groups_returned: 2,
+      details_total: 2,
+      details_returned: 2,
+    },
+  })
+
+  expect(
+    screen.queryByRole('article', { name: 'shadow shadow-model' })
+  ).toBeNull()
+  expect(
+    screen.queryByRole('article', { name: 'synth synth-model' })
+  ).toBeNull()
+  expect(screen.getByText('no ordinary baseline traffic')).toBeTruthy()
+  expect(screen.queryByText('no traffic')).toBeNull()
+  expect(screen.queryByText(/window has no traffic/i)).toBeNull()
+  expect(screen.getByText('The visible cards are filtered.')).toBeTruthy()
+  expect(screen.queryByText(/Measured 145/)).toBeNull()
+
+  await user.click(screen.getByRole('checkbox', { name: 'synthetic' }))
+  expect(groupArticle('synth', 'synth-model')).toBeTruthy()
+  expect(
+    screen.queryByRole('article', { name: 'shadow shadow-model' })
+  ).toBeNull()
+
+  await user.click(screen.getByRole('checkbox', { name: 'unknown' }))
+  expect(
+    screen.queryByRole('article', { name: 'shadow shadow-model' })
+  ).toBeNull()
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Baseline' }),
+    'false'
+  )
+  expect(groupArticle('shadow', 'shadow-model')).toHaveTextContent(
+    'Baseline false'
+  )
+  expect(
+    screen.queryByRole('article', { name: 'synth synth-model' })
+  ).toBeNull()
+  expect(screen.getByRole('option', { name: 'non-baseline' })).toHaveValue(
+    'false'
+  )
+})
+
+test('merged workloads render each workload completeness', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const workload = new URL(
+      String(input),
+      'http://localhost'
+    ).searchParams.get('workload')
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          schema_version: 1,
+          groups: [
+            {
+              ...fixture.groups[0],
+              provider: workload,
+              model: `${workload}-model`,
+              workload,
+            },
+          ],
+          details: [],
+          coverage: {
+            completeness: workload === 'ordinary' ? 'complete' : 'gapped',
+            truncation: { groups: false, details: false },
+            gaps: [],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  })
+
+  render(<PromptCachePanel now={NOW} />)
+  expect(await screen.findByTestId('prompt-cache-coverage')).toHaveTextContent(
+    'complete'
+  )
+  await user.click(screen.getByRole('checkbox', { name: 'validation' }))
+  await waitFor(() => {
+    expect(screen.getAllByTestId('prompt-cache-coverage')).toHaveLength(2)
+  })
+  const blocks = screen.getAllByTestId('prompt-cache-coverage')
+  const ordinary = blocks.find(
+    (block) => block.getAttribute('data-workload') === 'ordinary'
+  )
+  const validation = blocks.find(
+    (block) => block.getAttribute('data-workload') === 'validation'
+  )
+  expect(ordinary).toHaveTextContent('Completeness complete')
+  expect(validation).toHaveTextContent('Completeness gapped')
+})
+
+test('session diagnostics sends UTC dates and the environment control', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  const instant = '2026-12-16T17:00:00.000Z'
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (!url.includes('/api/shell/reports/usage/session-diagnostics')) {
+      throw new Error(`unexpected fetch ${url}`)
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ sessionDiagnostics: [{ id: 'row-1' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    )
+  })
+  renderPanel({
+    ...fixture,
+    since: instant,
+    until: instant,
+    groups: [fixture.groups[0]!],
+    details: [fixture.details[0]!],
+  })
+  const environment = screen.getByRole('textbox', { name: 'Environment' })
+  await user.clear(environment)
+  await user.type(environment, 'litellm-beta')
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  await user.click(screen.getByRole('button', { name: /sess-1/ }))
+  expect(await screen.findByText('Session sess-1 diagnostics 1')).toBeTruthy()
+  const diagnosticUrl = fetchMock.mock.calls
+    .map((call) => String(call[0]))
+    .find((url) => url.includes('session-diagnostics'))
+  const parsed = new URL(diagnosticUrl ?? '', 'http://localhost')
+  expect(parsed.searchParams.get('from')).toBe('2026-12-16')
+  expect(parsed.searchParams.get('to')).toBe('2026-12-16')
+  expect(parsed.searchParams.get('environment')).toBe('litellm-beta')
+})
+
+test('a comma session id does not fetch diagnostics', async () => {
+  const user = userEvent.setup()
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [{ ...fixture.details[0]!, session_id: 'sess-a,sess-b' }],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  await user.click(screen.getByRole('button', { name: /sess-a,sess-b/ }))
+  expect(await screen.findByText('diagnostics unavailable')).toBeTruthy()
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
+test('a failed session diagnostic shows the error code and not the body', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation(() =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          error: 'invalid_window',
+          prompt: 'SECRET_PROMPT',
+          api_key: 'sk-SECRET',
+          messages: [{ content: 'SECRET_MESSAGE' }],
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  )
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [fixture.details[0]!],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  await user.click(screen.getByRole('button', { name: /sess-1/ }))
+  expect(
+    await screen.findByText('Session sess-1 error invalid_window')
+  ).toBeTruthy()
+  expect(document.body.textContent).not.toContain('SECRET_PROMPT')
+  expect(document.body.textContent).not.toContain('SECRET_MESSAGE')
+  expect(document.body.textContent).not.toContain('sk-SECRET')
+})
+
+test('detail comparison words render only when they are strings', async () => {
+  const user = userEvent.setup()
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [
+      {
+        ...fixture.details[0]!,
+        comparison_reason: 'prefix shifted',
+        attributed_cause: 'tool change',
+        uncertainty: 'low sample',
+        observed_difference: 'cached tokens dropped',
+      },
+    ],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  const present = screen.getByRole('article', { name: 'Call att-9' })
+  expect(present).toHaveTextContent('prefix shifted')
+  expect(present).toHaveTextContent('tool change')
+  expect(present).toHaveTextContent('low sample')
+  expect(present).toHaveTextContent('cached tokens dropped')
+  cleanup()
+
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [fixture.details[0]!],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  const absent = screen.getByRole('article', { name: 'Call att-9' })
+  expect(absent).toHaveTextContent('Comparison reason not recorded')
+  expect(absent).toHaveTextContent('Attributed cause not recorded')
+  expect(absent).toHaveTextContent('Uncertainty not recorded')
+  expect(absent).toHaveTextContent('Observed difference not recorded')
 })

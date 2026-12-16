@@ -90,6 +90,10 @@ export interface PromptCacheDetail {
   miss_reason: string | null
   settings_changed: string[]
   evidence_limits: string[]
+  comparison_reason?: string | null
+  attributed_cause?: string | null
+  uncertainty?: string | null
+  observed_difference?: string | null
   first_divergence_index?: number | null
   current: PromptCacheTokenCounts | null
   predecessor: PromptCacheTokenCounts | null
@@ -153,6 +157,13 @@ export interface PromptCacheReport {
   groups: PromptCacheGroup[]
   details: PromptCacheDetail[]
   coverage?: PromptCacheCoverage
+  /** One coverage object per merged workload. Later workloads are kept. */
+  workloadCoverages?: PromptCacheWorkloadCoverage[]
+}
+
+export interface PromptCacheWorkloadCoverage {
+  workload: string
+  coverage: PromptCacheCoverage
 }
 
 export interface PromptCachePanelProps {
@@ -176,6 +187,8 @@ const WINDOW_IDS: readonly WindowId[] = ['1h', '24h', '48h', '7d']
 
 const POPULATIONS: readonly { label: string; workload: string }[] = [
   { label: 'ordinary', workload: 'ordinary' },
+  { label: 'unknown', workload: 'unknown' },
+  { label: 'synthetic', workload: 'synthetic' },
   { label: 'validation', workload: 'validation' },
   { label: 'subagent', workload: 'subagent' },
   { label: 'review', workload: 'auto_review' },
@@ -308,16 +321,58 @@ function coverageIsTruncated(
   )
 }
 
-function cardsAreLimitedSlice(
+function groupCardsAreLimitedSlice(
   summary: PromptCacheSummary | undefined,
-  coverage: PromptCacheCoverage | undefined
+  groupsTruncated: boolean
 ): boolean {
   if (summary === undefined) return false
-  return (
-    summary.groups_total !== summary.groups_returned ||
-    summary.details_total !== summary.details_returned ||
-    coverage?.completeness === 'truncated'
-  )
+  return summary.groups_returned !== summary.groups_total || groupsTruncated
+}
+
+function missListIsLimited(
+  summary: PromptCacheSummary | undefined,
+  detailsTruncated: boolean
+): boolean {
+  if (summary === undefined) return false
+  return summary.details_returned !== summary.details_total || detailsTruncated
+}
+
+function emptyVisibleMessage(
+  filters: FilterState,
+  summary: PromptCacheSummary | undefined,
+  clientFiltered: boolean
+): string {
+  if (
+    !clientFiltered &&
+    typeof summary?.measured === 'number' &&
+    summary.measured > 0
+  ) {
+    return 'the returned page has no matching cards'
+  }
+  if (
+    filters.workloads.length === 1 &&
+    filters.workloads[0] === 'ordinary' &&
+    filters.baseline === 'true'
+  ) {
+    return 'no ordinary baseline traffic'
+  }
+  return 'no traffic'
+}
+
+function coverageEntries(
+  report: PromptCacheReport | null
+): PromptCacheWorkloadCoverage[] {
+  if (report === null) return []
+  if (
+    report.workloadCoverages !== undefined &&
+    report.workloadCoverages.length > 0
+  ) {
+    return report.workloadCoverages
+  }
+  if (report.coverage !== undefined) {
+    return [{ workload: '', coverage: report.coverage }]
+  }
+  return []
 }
 
 function groupEnvironment(
@@ -341,7 +396,8 @@ function matchesBase(
     if (env !== null && env !== filters.environment) return false
   }
   if (filters.phase !== 'all' && group.phase !== filters.phase) return false
-  if (filters.baseline !== 'all' && group.baseline !== true) return false
+  if (filters.baseline === 'true' && group.baseline !== true) return false
+  if (filters.baseline === 'false' && group.baseline !== false) return false
   if (!matchesFollowup(group.first_followup, filters.firstFollowup))
     return false
   if (
@@ -500,12 +556,18 @@ async function fetchPromptCacheReport(
 }
 
 function mergePromptCacheReports(
-  reports: PromptCacheReport[],
+  loaded: readonly { workload: string; report: PromptCacheReport }[],
   requestedEnvironment: string
 ): PromptCacheReport {
+  const reports = loaded.map((item) => item.report)
   const summary = reports.length === 1 ? reports[0]?.summary : undefined
   const since = reports.find((item) => item.since !== undefined)?.since
   const until = reports.find((item) => item.until !== undefined)?.until
+  const workloadCoverages = loaded.flatMap((item) =>
+    item.report.coverage === undefined
+      ? []
+      : [{ workload: item.workload, coverage: item.report.coverage }]
+  )
   return {
     schema_version: 1,
     environment: requestedEnvironment,
@@ -514,7 +576,10 @@ function mergePromptCacheReports(
     ...(until !== undefined ? { until } : {}),
     groups: reports.flatMap((item) => item.groups),
     details: reports.flatMap((item) => item.details),
-    coverage: reports.find((item) => item.coverage !== undefined)?.coverage,
+    ...(workloadCoverages.length === 1
+      ? { coverage: workloadCoverages[0]?.coverage }
+      : {}),
+    ...(workloadCoverages.length > 0 ? { workloadCoverages } : {}),
   }
 }
 
@@ -822,6 +887,19 @@ function GroupCard({
 const SESSION_DIAGNOSTICS_ENDPOINT =
   '/api/shell/reports/usage/session-diagnostics'
 
+/** Session diagnostics accepts UTC calendar dates, not ISO instants. */
+function utcCalendarDate(instant: string): string | null {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(instant)) return instant
+  const parsed = Date.parse(instant)
+  if (!Number.isFinite(parsed)) return null
+  return new Date(parsed).toISOString().slice(0, 10)
+}
+
+function optionalWords(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return 'not recorded'
+  return value
+}
+
 function diagnosticRowCount(body: unknown): number {
   if (body === null || typeof body !== 'object') return 0
   const record = body as {
@@ -843,18 +921,32 @@ function DetailCard({
   detail,
   since,
   until,
+  environment,
 }: {
   detail: PromptCacheDetail
   since: string
   until: string
+  environment: string
 }): ReactElement {
   const [sessionResult, setSessionResult] = useState<string | null>(null)
 
   async function openSessionDiagnostics(): Promise<void> {
+    // A comma is the multi-value separator, so it is not one session id.
+    if (detail.session_id.includes(',')) {
+      setSessionResult('diagnostics unavailable')
+      return
+    }
+    const from = utcCalendarDate(since)
+    const to = utcCalendarDate(until)
+    if (from === null || to === null) {
+      setSessionResult('diagnostics unavailable')
+      return
+    }
     const params = new URLSearchParams({
-      from: since,
-      to: until,
+      from,
+      to,
       session_id: detail.session_id,
+      environment,
     })
     try {
       const response = await fetch(
@@ -908,6 +1000,10 @@ function DetailCard({
       ) : (
         <p>Evidence limits not recorded</p>
       )}
+      <p>Comparison reason {optionalWords(detail.comparison_reason)}</p>
+      <p>Attributed cause {optionalWords(detail.attributed_cause)}</p>
+      <p>Uncertainty {optionalWords(detail.uncertainty)}</p>
+      <p>Observed difference {optionalWords(detail.observed_difference)}</p>
       <p>Session {detail.session_id}</p>
       <button
         type='button'
@@ -968,8 +1064,9 @@ export function PromptCachePanel({
     const run = async (): Promise<void> => {
       try {
         const loaded = await Promise.all(
-          requestedWorkloads.map((workload) =>
-            fetchPromptCacheReport(
+          requestedWorkloads.map(async (workload) => ({
+            workload,
+            report: await fetchPromptCacheReport(
               promptCacheRequestUrl(
                 since,
                 until,
@@ -977,8 +1074,8 @@ export function PromptCachePanel({
                 workload
               ),
               controller.signal
-            )
-          )
+            ),
+          }))
         )
         if (cancelled) return
         setRemote({
@@ -1211,7 +1308,24 @@ export function PromptCachePanel({
       : undefined
   const showGroups =
     activeReport !== null && !contractMissing && otherError === undefined
-  const coverage = activeReport?.coverage
+  const coverageRows = coverageEntries(showGroups ? activeReport : null)
+  const groupsTruncated = coverageRows.some(
+    (row) => row.coverage.truncation?.groups === true
+  )
+  const detailsTruncated = coverageRows.some(
+    (row) => row.coverage.truncation?.details === true
+  )
+  const summary = showGroups ? activeReport.summary : undefined
+  const groupCardsLimited = groupCardsAreLimitedSlice(summary, groupsTruncated)
+  const missListLimited = missListIsLimited(summary, detailsTruncated)
+  const clientFiltered =
+    activeReport !== null &&
+    showGroups &&
+    visibleGroups.length < activeReport.groups.length
+  const diagnosticSince =
+    activeReport?.since !== undefined ? activeReport.since : range.since
+  const diagnosticUntil =
+    activeReport?.until !== undefined ? activeReport.until : range.until
 
   return (
     <section
@@ -1365,6 +1479,7 @@ export function PromptCachePanel({
               onChange={(event) => setBaseline(event.target.value)}
             >
               <option value='true'>baseline</option>
+              <option value='false'>non-baseline</option>
               <option value='all'>all</option>
             </select>
           </label>
@@ -1396,33 +1511,57 @@ export function PromptCachePanel({
               ))}
             </select>
           </label>
-          {showGroups && coverage !== undefined ? (
-            <div data-testid='prompt-cache-coverage'>
-              <p>Completeness {coverage.completeness}</p>
+          {showGroups
+            ? coverageRows.map((row) => (
+                <div
+                  key={row.workload === '' ? 'report' : row.workload}
+                  data-testid='prompt-cache-coverage'
+                  {...(row.workload !== ''
+                    ? { 'data-workload': row.workload }
+                    : {})}
+                >
+                  {row.workload !== '' ? <p>Workload {row.workload}</p> : null}
+                  <p>Completeness {row.coverage.completeness}</p>
+                  <p>
+                    {coverageIsTruncated(row.coverage)
+                      ? 'truncated'
+                      : 'not truncated'}
+                  </p>
+                  <p>
+                    Gaps{' '}
+                    {row.coverage.gaps.length > 0
+                      ? row.coverage.gaps.map((gap) => gap.kind).join(', ')
+                      : 'none'}
+                  </p>
+                  {coverageIsPartial(row.coverage) ? <p>partial</p> : null}
+                </div>
+              ))
+            : null}
+          {showGroups && (groupCardsLimited || missListLimited) && summary ? (
+            <div data-testid='prompt-cache-limited-slice'>
+              {groupCardsLimited ? (
+                <p>The group cards are a limited slice.</p>
+              ) : null}
               <p>
-                {coverageIsTruncated(coverage) ? 'truncated' : 'not truncated'}
+                Groups {countText(summary.groups_returned)}/
+                {countText(summary.groups_total)}.
               </p>
-              <p>
-                Gaps{' '}
-                {coverage.gaps.length > 0
-                  ? coverage.gaps.map((gap) => gap.kind).join(', ')
-                  : 'none'}
-              </p>
-              {coverageIsPartial(coverage) ? <p>partial</p> : null}
+              {missListLimited ? (
+                <p>
+                  The miss list is limited. Details{' '}
+                  {countText(summary.details_returned)}/
+                  {countText(summary.details_total)}.
+                </p>
+              ) : null}
+              {groupCardsLimited && !clientFiltered ? (
+                <p>
+                  Measured {countText(summary.measured)}. Hits{' '}
+                  {countText(summary.hits)}. Misses {countText(summary.misses)}.
+                </p>
+              ) : null}
             </div>
           ) : null}
-          {showGroups &&
-          activeReport?.summary !== undefined &&
-          cardsAreLimitedSlice(activeReport.summary, coverage) ? (
-            <p data-testid='prompt-cache-limited-slice'>
-              The cards are a limited slice. Measured{' '}
-              {countText(activeReport.summary.measured)}. Hits{' '}
-              {countText(activeReport.summary.hits)}. Misses{' '}
-              {countText(activeReport.summary.misses)}. Groups{' '}
-              {countText(activeReport.summary.groups_returned)}/
-              {countText(activeReport.summary.groups_total)}.
-            </p>
-          ) : null}
+          {clientFiltered ? <p>The visible cards are filtered.</p> : null}
           {showGroups && visibleGroups.length > 0 ? (
             visibleGroups.map((group) => (
               <GroupCard
@@ -1440,12 +1579,14 @@ export function PromptCachePanel({
             ))
           ) : loading ? (
             <p>loading</p>
-          ) : showGroups &&
-            typeof activeReport?.summary?.measured === 'number' &&
-            activeReport.summary.measured > 0 ? (
-            <p>the returned page has no matching cards</p>
           ) : (
-            <p>no traffic</p>
+            <p>
+              {emptyVisibleMessage(
+                filters,
+                activeReport?.summary,
+                clientFiltered
+              )}
+            </p>
           )}
           {showGroups && detailView.loading ? <p>loading</p> : null}
           {showGroups &&
@@ -1467,8 +1608,9 @@ export function PromptCachePanel({
                 <DetailCard
                   key={`${detail.call_id}:${detail.timing?.start_time ?? ''}`}
                   detail={detail}
-                  since={range.since}
-                  until={range.until}
+                  since={diagnosticSince}
+                  until={diagnosticUntil}
+                  environment={environment}
                 />
               ))}
             </div>
