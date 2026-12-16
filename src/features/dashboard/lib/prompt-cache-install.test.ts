@@ -26,6 +26,7 @@ describe('prompt-cache report install', () => {
     expect(doc).toContain('uncached_input_tokens')
     expect(doc).toContain('gapped')
     expect(doc).toContain('first_followup')
-    expect(doc).toContain('measured')
+    expect(doc).toContain('codex_via_grok')
+    expect(doc).toContain('call_id')
   })
 })

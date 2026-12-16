@@ -7,12 +7,13 @@ There is no second process.
 
 ## Parameters
 
-`since`, `until`, and `environment` are required. `provider`, `model`,
-`endpoint`, `workload`, `phase`, `session_id`, `route`, `alias`,
-`details`, and `limit` are optional.
+`since`, `until`, and `environment` are required. Optional filters are
+`provider`, `model`, `endpoint`, `workload`, `phase`, `session_id`,
+`alias`, `account_scope`, `revision`, `attempt_id`,
+`lookbehind_seconds`, `comparison_gap_seconds`, and `details`. There is
+no `route` query parameter. `limit` defaults to 50 and its maximum is 200.
 
-The window is at most 7 days. `limit` is an integer from 1 to 50. The
-caller supplies no SQL.
+The API window is at most 31 days. The caller supplies no SQL.
 
 The handler runs one statement with one `$1::jsonb` parameter. The result
 is one JSONB column, `report`. The statement file comes from the
@@ -22,17 +23,18 @@ persistent LiteLLM checkout.
 
 `schema_version` is 1. The payload has `groups`, `details`, and
 `coverage`. `coverage.completeness` is `complete`, `truncated`, or
-`gapped`.
+`gapped`. Each `coverage.gaps` entry is an object with `kind`, `call_id`,
+and `session_id`. `truncation` has boolean `groups` and `details`.
 
-`route` is a string or null. `first_followup` is a string, a boolean, or
-null.
+`route` is an object with `paid`, `free`, `direct`, `aliased`, and
+`codex_via_grok`. `first_followup` is a boolean or null.
 
 Ratios are fractions from 0 to 1, or null. `measured` is hits plus
 misses. Totals are sums, not averages. A null counter is not a miss.
 
-`uncached_input_tokens` and `write_tokens` are separate from cached
-reads. The report includes latency and an estimated miss cost, or marks
-that cost unavailable.
+`uncached_input_tokens` and `write_tokens` stay separate from cached
+reads. The report includes latency. `estimated_cost_usd` is null when
+the cost is unavailable.
 
 ## Filters
 
@@ -47,9 +49,9 @@ gap class is new versus idle.
 
 ## Drill-down
 
-Drill-down shows the predecessor, the gap, the attempt, counts, and field
-changes, plus a cause or an evidence gap. It does not include raw prompts
-or keys.
+Details use `call_id` and `predecessor_call_id`, not `attempt_id`. A row
+can include the gap, counts, and field changes, plus a cause or an
+evidence gap. It does not include raw prompts or keys.
 
 ## Install
 
