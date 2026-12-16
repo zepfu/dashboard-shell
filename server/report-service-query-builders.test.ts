@@ -396,13 +396,47 @@ describe('D1-497 recorded response cost availability', () => {
       expect(cacheRead).not.toContain('sh.cache_read_input_tokens >= 0')
       expect(cacheRead).not.toContain('COALESCE(sh.cache_read_input_tokens')
       expect(cacheRead).not.toContain('sh.input_tokens')
+      expect(cacheRead).toContain("->'attempts'")
+      expect(cacheRead).toContain('schema_version')
+      expect(cacheRead).toContain("'retry'")
+      expect(cacheRead).toContain("'fallback'")
+      expect(cacheRead).toContain('proxy_response_cache')
+      expect(cacheRead).toContain('explicit_zero')
+      expect(cacheRead).toContain("provider_cache_status = 'miss'")
+      expect(cacheRead).toContain('provider_cache_miss IS TRUE')
+      expect(cacheRead).toContain(
+        "NULLIF(BTRIM(sh.provider_cache_miss_reason), '') IS NOT NULL"
+      )
+      expect(cacheRead).toContain(
+        '(sh.cache_read_input_tokens)::double precision = 0::double precision'
+      )
+      expect(cacheRead).toContain('completed_at')
+      expect(cacheRead).toContain('end_time IS NOT NULL')
+      expect(cacheRead).not.toMatch(/COALESCE\([^)]*end_time/)
+      const attemptMapRead = cacheRead.slice(
+        cacheRead.indexOf('jsonb_path_query('),
+        cacheRead.indexOf(') AS attempt(value)')
+      )
+      expect(attemptMapRead).toContain("->'attempts'")
+      expect(attemptMapRead).not.toContain('end_time')
       expect(cacheWrite).not.toContain('cache_creation_input_tokens')
       expect(cacheWrite).not.toContain('cache_read_input_tokens')
-      expect(sql).toContain(
+      const tokenIn = measuredCacheTotalClause(sql, 'token_in')
+      expect(tokenIn).toContain("->'input'->>'presence' = 'present'")
+      expect(tokenIn).toContain("->'attempts'")
+      expect(tokenIn).toContain('schema_version')
+      expect(tokenIn).toContain('(sh.input_tokens)::double precision')
+      expect(tokenIn).not.toContain(
+        'COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens)'
+      )
+      expect(sql).not.toContain(
         'COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens)'
       )
       expect(sql).toContain(
         'COUNT(sh.output_tokens) = COUNT(*) THEN SUM(sh.output_tokens)'
+      )
+      expect(sql).toContain(
+        'SUM(COALESCE(sh.response_cost_usd, 0))::double precision AS usd_cost'
       )
       expect(sql).not.toContain('SUM(sh.cache_read_input_tokens)')
       expect(sql).not.toContain('SUM(sh.cache_creation_input_tokens)')
