@@ -39,6 +39,7 @@ export interface PromptCacheGroup {
   baseline?: string | null
   first_followup: boolean | null
   history_kind: string
+  history_reason?: string | null
   estimate_quality?: string | null
   attempts: number
   measured: number
@@ -79,6 +80,7 @@ export interface PromptCacheTokenCounts {
  */
 export interface PromptCacheDetail {
   call_id: string
+  attempt_id?: string | null
   predecessor_call_id: string | null
   session_id: string
   gap_seconds: number | null
@@ -111,8 +113,24 @@ export interface PromptCacheDetail {
 
 export interface PromptCacheGap {
   kind: string
+  count?: number | null
   call_id?: string | null
   session_id?: string | null
+}
+
+export interface PromptCacheSummary {
+  attempts?: number | null
+  measured?: number | null
+  hits?: number | null
+  misses?: number | null
+  unknown?: number | null
+  ineligible?: number | null
+  groups_total?: number | null
+  groups_returned?: number | null
+  details_total?: number | null
+  details_returned?: number | null
+  prefix_change_measured?: number | null
+  unexplained_prefix_changes?: number | null
 }
 
 export interface PromptCacheCoverage {
@@ -125,6 +143,9 @@ export interface PromptCacheCoverage {
 export interface PromptCacheReport {
   schema_version?: number
   environment?: string | null
+  since?: string
+  until?: string
+  summary?: PromptCacheSummary
   groups: PromptCacheGroup[]
   details: PromptCacheDetail[]
   coverage?: PromptCacheCoverage
@@ -282,6 +303,18 @@ function coverageIsTruncated(
   )
 }
 
+function cardsAreLimitedSlice(
+  summary: PromptCacheSummary | undefined,
+  coverage: PromptCacheCoverage | undefined
+): boolean {
+  if (summary === undefined) return false
+  return (
+    summary.groups_total !== summary.groups_returned ||
+    summary.details_total !== summary.details_returned ||
+    coverage?.completeness === 'truncated'
+  )
+}
+
 function groupEnvironment(
   group: PromptCacheGroup,
   report: PromptCacheReport
@@ -376,6 +409,17 @@ function promptCacheDetailUrl(
   return `${PROMPT_CACHE_ENDPOINT}?${params.toString()}`
 }
 
+function readReportSummary(value: unknown): PromptCacheSummary | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined
+  }
+  return value as PromptCacheSummary
+}
+
+function readReportInstant(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
 function readErrorCode(body: unknown, status: number): string {
   if (body !== null && typeof body === 'object') {
     const record = body as { error?: unknown; code?: unknown }
@@ -421,9 +465,20 @@ async function fetchPromptCacheReport(
   if (!isPromptCacheReport(body)) {
     throw new PromptCacheRequestError('prompt_cache_schema_unsupported')
   }
+  const record = body as PromptCacheReport & {
+    summary?: unknown
+    since?: unknown
+    until?: unknown
+  }
+  const summary = readReportSummary(record.summary)
+  const since = readReportInstant(record.since)
+  const until = readReportInstant(record.until)
   return {
     schema_version: 1,
     environment: typeof body.environment === 'string' ? body.environment : null,
+    ...(summary !== undefined ? { summary } : {}),
+    ...(since !== undefined ? { since } : {}),
+    ...(until !== undefined ? { until } : {}),
     groups: body.groups,
     details: Array.isArray(body.details) ? body.details : [],
     coverage: body.coverage,
@@ -433,9 +488,15 @@ async function fetchPromptCacheReport(
 function mergePromptCacheReports(
   reports: PromptCacheReport[]
 ): PromptCacheReport {
+  const summary = reports.find((item) => item.summary !== undefined)?.summary
+  const since = reports.find((item) => item.since !== undefined)?.since
+  const until = reports.find((item) => item.until !== undefined)?.until
   return {
     schema_version: 1,
     environment: PROMPT_CACHE_ENVIRONMENT,
+    ...(summary !== undefined ? { summary } : {}),
+    ...(since !== undefined ? { since } : {}),
+    ...(until !== undefined ? { until } : {}),
     groups: reports.flatMap((item) => item.groups),
     details: reports.flatMap((item) => item.details),
     coverage: reports.find((item) => item.coverage !== undefined)?.coverage,
@@ -616,6 +677,17 @@ function presentText(value: string | null | undefined): string {
   return value
 }
 
+function attemptText(attemptId: string | null | undefined): string | null {
+  if (typeof attemptId !== 'string' || attemptId === '') return null
+  return `Attempt ${attemptId}`
+}
+
+function detailLinkLabel(detail: PromptCacheDetail): string {
+  const attempt = attemptText(detail.attempt_id)
+  const base = `Session ${detail.session_id} call ${detail.call_id}`
+  return attempt === null ? base : `${base} ${attempt}`
+}
+
 function TokenCounts({
   label,
   counts,
@@ -725,9 +797,11 @@ function GroupCard({
 function DetailCard({ detail }: { detail: PromptCacheDetail }): ReactElement {
   const limits = detail.evidence_limits ?? []
   const settings = detail.settings_changed ?? []
+  const attempt = attemptText(detail.attempt_id)
   return (
     <article aria-label={`Call ${detail.call_id}`}>
       <p>Call {detail.call_id}</p>
+      {attempt !== null ? <p>{attempt}</p> : null}
       <p>
         {detail.predecessor_call_id
           ? `Predecessor ${detail.predecessor_call_id}`
@@ -754,7 +828,7 @@ function DetailCard({ detail }: { detail: PromptCacheDetail }): ReactElement {
       <p>Session {detail.session_id}</p>
       <a
         href={`#${encodeURIComponent(detail.session_id)}`}
-        aria-label={`Session ${detail.session_id} call ${detail.call_id}`}
+        aria-label={detailLinkLabel(detail)}
       >
         Open session
       </a>
@@ -1234,6 +1308,18 @@ export function PromptCachePanel({
               </p>
               {coverageIsPartial(coverage) ? <p>partial</p> : null}
             </div>
+          ) : null}
+          {showGroups &&
+          activeReport?.summary !== undefined &&
+          cardsAreLimitedSlice(activeReport.summary, coverage) ? (
+            <p data-testid='prompt-cache-limited-slice'>
+              The cards are a limited slice. Measured{' '}
+              {countText(activeReport.summary.measured)}. Hits{' '}
+              {countText(activeReport.summary.hits)}. Misses{' '}
+              {countText(activeReport.summary.misses)}. Groups{' '}
+              {countText(activeReport.summary.groups_returned)}/
+              {countText(activeReport.summary.groups_total)}.
+            </p>
           ) : null}
           {showGroups && visibleGroups.length > 0 ? (
             visibleGroups.map((group) => (

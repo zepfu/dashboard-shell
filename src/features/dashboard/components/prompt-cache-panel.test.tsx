@@ -490,6 +490,85 @@ test('changing the environment changes the prompt-cache fetch URL', async () => 
   })
 })
 
+test('a truncated summary says the cards are a limited slice', () => {
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [],
+    summary: {
+      attempts: 20,
+      measured: 17,
+      hits: 9,
+      misses: 8,
+      unknown: 1,
+      ineligible: 0,
+      groups_total: 4,
+      groups_returned: 1,
+      details_total: 6,
+      details_returned: 0,
+      prefix_change_measured: 0,
+      unexplained_prefix_changes: 0,
+    },
+  })
+
+  const slice = screen.getByTestId('prompt-cache-limited-slice')
+  expect(slice).toHaveTextContent('limited slice')
+  expect(slice).toHaveTextContent('Measured 17')
+  expect(slice).toHaveTextContent('Hits 9')
+  expect(slice).toHaveTextContent('Misses 8')
+  expect(slice).toHaveTextContent('Groups 1/4')
+})
+
+test('a detail attempt id is shown with the call id', async () => {
+  const user = userEvent.setup()
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [
+      {
+        ...fixture.details[0]!,
+        call_id: 'call-9',
+        attempt_id: 'att-9',
+      },
+    ],
+  })
+
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+
+  const detail = screen.getByRole('article', { name: 'Call call-9' })
+  expect(detail).toHaveTextContent('Attempt att-9')
+  expect(detail).toHaveTextContent('Call call-9')
+  expect(screen.getByRole('link', { name: /sess-1/ })).toHaveAccessibleName(
+    'Session sess-1 call call-9 Attempt att-9'
+  )
+})
+
+test('coverage gaps do not render call or session ids', () => {
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [],
+    coverage: {
+      completeness: 'gapped',
+      truncation: { groups: false, details: false },
+      gaps: [
+        {
+          kind: 'null_start_time',
+          count: 3,
+          call_id: 'secret',
+          session_id: 'sess',
+        },
+      ],
+    },
+  })
+
+  expect(screen.getByTestId('prompt-cache-coverage')).toHaveTextContent(
+    'null_start_time'
+  )
+  expect(document.body.textContent).not.toContain('secret')
+  expect(document.body.textContent).not.toContain('sess')
+})
+
 test('null predecessor renders the words no predecessor', async () => {
   const user = userEvent.setup()
   const detail: PromptCacheDetail = {
