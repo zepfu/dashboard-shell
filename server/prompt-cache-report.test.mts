@@ -124,8 +124,14 @@ describe('prompt cache report API', () => {
       environment: 'litellm-alpha',
       provider: 'muse',
       details: true,
-      limit: 20,
+      limit: 50,
     })
+    expect(JSON.parse(String(calls[0]?.values[0]))).not.toHaveProperty(
+      'lookbehind_seconds'
+    )
+    expect(JSON.parse(String(calls[0]?.values[0]))).not.toHaveProperty(
+      'comparison_gap_seconds'
+    )
     expect(calls[0]?.statementTimeoutMs).toBe(REPORT_DB_STATEMENT_TIMEOUT_MS)
     expect(recorded.status).toBe(200)
     const payload = JSON.parse(recorded.body) as {
@@ -200,17 +206,40 @@ describe('prompt cache report API', () => {
     expect(queried).toBe(false)
   })
 
-  test('rejects a window over 7 days and a sql parameter', async () => {
-    let queried = false
-    setQueryReportDatabaseTestImpl(async () => {
-      queried = true
+  test('accepts a 31-day window and rejects 32 days or a sql parameter', async () => {
+    const calls: unknown[][] = []
+    setQueryReportDatabaseTestImpl(async (_sql: string, values: unknown) => {
+      calls.push(Array.isArray(values) ? values : [])
       return { rows: [{ report: fixture }] }
     })
+    process.env.PROMPT_CACHE_REPORT_SQL = await writeSqlFile(
+      tmpdir(),
+      'select $1::jsonb as report;\n'
+    )
+    const accepted = await request(
+      '/api/shell/reports/prompt-cache?since=2026-11-15T00:00:00.000Z&until=2026-12-16T00:00:00.000Z&environment=litellm-alpha&lookbehind_seconds=1800&comparison_gap_seconds=0'
+    )
+    expect(accepted.status).toBe(200)
+    expect(JSON.parse(String(calls[0]?.[0]))).toMatchObject({
+      since: '2026-11-15T00:00:00.000Z',
+      until: '2026-12-16T00:00:00.000Z',
+      lookbehind_seconds: 1800,
+      comparison_gap_seconds: 0,
+      limit: 50,
+    })
+
     const overWindow = await request(
-      '/api/shell/reports/prompt-cache?since=2026-12-09T00:00:00.000Z&until=2026-12-16T00:00:00.001Z&environment=litellm-alpha'
+      '/api/shell/reports/prompt-cache?since=2026-11-14T00:00:00.000Z&until=2026-12-16T00:00:00.000Z&environment=litellm-alpha'
     )
     expect(overWindow.status).toBe(400)
     expect(overWindow.body).toBe('{"error":"invalid_filter"}')
+    expect(calls).toHaveLength(1)
+
+    const withRoute = await request(
+      '/api/shell/reports/prompt-cache?since=2026-12-15T12:00:00.000Z&until=2026-12-16T12:00:00.000Z&environment=litellm-alpha&route=direct'
+    )
+    expect(withRoute.status).toBe(400)
+    expect(withRoute.body).toBe('{"error":"invalid_filter"}')
 
     const injected = 'postgresql://user:pass@db/app; select 1'
     const withSql = await request(
@@ -226,31 +255,57 @@ describe('prompt cache report API', () => {
     )
     expect(withSemicolon.status).toBe(400)
     expect(withSemicolon.body).toBe('{"error":"invalid_filter"}')
-    expect(queried).toBe(false)
+    expect(calls).toHaveLength(1)
   })
 
-  test('sanitize keeps route, follow-up text, gapped coverage, and drops secrets', () => {
+  test('sanitize keeps the route object, boolean follow-up, and drops secrets', () => {
     const poisoned = structuredClone(fixture)
     poisoned.details[0].prompt = 'SECRET PROMPT'
     poisoned.details[0].api_key = 'sk-secret'
-    poisoned.details[0].messages = ['hidden']
-    poisoned.details[0].content = 'hidden content'
-    poisoned.details[0].authorization = 'Bearer secret'
-    poisoned.details[0].secret = 'secret'
+    poisoned.details[0].attempt_id = 'att-secret'
+    poisoned.details[0].trace_id = 'tr-secret'
+    poisoned.details[0].field_changes = ['toolset']
+    poisoned.details[0].cause = 'hidden cause'
+    poisoned.details[0].evidence_gap = 'hidden gap'
+    poisoned.details[0].counts = { input_tokens: 1 }
+    poisoned.groups[0].native_provider = 'muse'
+    poisoned.groups[0].cost_basis = 'published-list'
+    poisoned.groups[0].route.prompt = 'SECRET PROMPT'
     const sanitized = sanitizePromptCacheReport(poisoned)
-    expect(sanitized.groups[0]?.route).toBe('codex-via-grok')
-    expect(typeof sanitized.groups[0]?.route).toBe('string')
-    expect(sanitized.groups[0]?.first_followup).toBe('later')
-    expect(sanitized.groups[2]?.first_followup).toBe('first_followup')
+    expect(sanitized.groups[0]?.route).toEqual({
+      paid: null,
+      free: false,
+      direct: true,
+      aliased: false,
+      codex_via_grok: false,
+    })
+    expect(typeof sanitized.groups[0]?.route).toBe('object')
+    expect(sanitized.groups[0]?.first_followup).toBe(true)
+    expect(typeof sanitized.groups[0]?.first_followup).toBe('boolean')
+    expect(sanitized.groups[0]).not.toHaveProperty('native_provider')
+    expect(sanitized.groups[0]).not.toHaveProperty('cost_basis')
     expect(sanitized.coverage.completeness).toBe('gapped')
-    expect(sanitized.coverage.gaps).toEqual(['missing_counters'])
+    expect(sanitized.coverage).not.toHaveProperty('truncated')
+    expect(sanitized.coverage.gaps).toEqual([
+      {
+        kind: 'null_start_time',
+        call_id: 'call-1',
+        session_id: 'sess-1',
+      },
+    ])
+    expect(sanitized.coverage.ordinary_baseline_workloads).toEqual(['ordinary'])
+    expect(sanitized.details[0]?.call_id).toBe('call-9')
+    expect(sanitized.details[0]?.predecessor_call_id).toBe('call-8')
+    expect(sanitized.details[0]?.settings_changed).toEqual(['toolset'])
+    expect(sanitized.details[0]?.evidence_limits).toContain('no_raw_content')
     const body = JSON.stringify(sanitized)
     expect(body).not.toContain('SECRET PROMPT')
     expect(body).not.toContain('sk-secret')
-    expect(body).not.toContain('hidden content')
-    expect(body).not.toContain('Bearer secret')
+    expect(body).not.toContain('hidden cause')
     expect(sanitized.details[0]).not.toHaveProperty('prompt')
     expect(sanitized.details[0]).not.toHaveProperty('api_key')
+    expect(sanitized.details[0]).not.toHaveProperty('attempt_id')
+    expect(sanitized.details[0]).not.toHaveProperty('counts')
   })
 
   test('keeps measured counts, null tokens, and in-range ratios', () => {
@@ -261,23 +316,36 @@ describe('prompt cache report API', () => {
       )
     }
     expect(sanitized.groups[1]?.input_tokens).toBeNull()
+    expect(sanitized.groups[1]?.cached_tokens).toBeNull()
+    expect(sanitized.groups[1]?.unknown).toBe(2)
     expect(sanitized.groups[1]?.misses).toBe(0)
     expect(sanitized.groups[1]?.measured).toBe(0)
+    expect(sanitized.groups[1]?.hit_rate).toBeNull()
     expect(sanitized.groups[2]?.hit_rate).toBe(0.25)
     expect(sanitized.groups[2]?.token_reuse).toBe(0)
+    expect(sanitized.groups[2]?.cached_tokens).toBe(0)
     expect(sanitized.groups[0]?.hit_rate).toBe(fixture.groups[0]?.hit_rate)
     expect(sanitized.groups[0]?.token_reuse).toBe(
       fixture.groups[0]?.token_reuse
     )
   })
 
-  test('preserves a boolean first_followup without stringifying it', () => {
+  test('preserves boolean first_followup and rejects other types', () => {
     const report = structuredClone(fixture)
     report.groups = [structuredClone(fixture.groups[0])]
     report.groups[0].first_followup = true
-    const sanitized = sanitizePromptCacheReport(report)
-    expect(sanitized.groups[0]?.first_followup).toBe(true)
-    expect(typeof sanitized.groups[0]?.first_followup).toBe('boolean')
+    const preserved = sanitizePromptCacheReport(report)
+    expect(preserved.groups[0]?.first_followup).toBe(true)
+    expect(typeof preserved.groups[0]?.first_followup).toBe('boolean')
+
+    report.groups[0].first_followup = 'later'
+    report.coverage.gaps = ['missing_counters']
+    const rejected = sanitizePromptCacheReport(report)
+    expect(rejected.groups[0]?.first_followup).toBeNull()
+    expect(rejected.coverage.gaps).toEqual([
+      { kind: 'first_followup_rejected', call_id: null, session_id: null },
+      { kind: 'coverage_gap_rejected', call_id: null, session_id: null },
+    ])
   })
 
   test('database failures omit SQL text and connection strings', async () => {

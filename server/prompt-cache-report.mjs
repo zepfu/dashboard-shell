@@ -3,9 +3,10 @@ import path from 'node:path'
 
 const DEFAULT_PROMPT_CACHE_REPORT_SQL =
   '/home/zepfu/projects/litellm/scripts/prompt_cache_report.sql'
-const MAX_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+const MAX_WINDOW_MS = 31 * 24 * 60 * 60 * 1000
 const MAX_FILTER_LENGTH = 128
-const MAX_FIELD_CHANGE_LENGTH = 128
+const MAX_SHORT_STRING_LENGTH = 128
+const MAX_LOOKBACK_SECONDS = 86_400
 const CONTROL_CHARACTER = /[\u0000-\u001F\u007F]/
 const UTC_INSTANT =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|\+00:00)$/
@@ -14,12 +15,15 @@ const OPTIONAL_FILTERS = [
   'provider',
   'model',
   'endpoint',
+  'alias',
+  'account_scope',
+  'revision',
   'workload',
   'phase',
   'session_id',
-  'route',
-  'alias',
+  'attempt_id',
 ]
+const INTEGER_FILTERS = ['lookbehind_seconds', 'comparison_gap_seconds']
 const ALLOWED_PARAMETERS = new Set([
   'since',
   'until',
@@ -27,54 +31,11 @@ const ALLOWED_PARAMETERS = new Set([
   'details',
   'limit',
   ...OPTIONAL_FILTERS,
+  ...INTEGER_FILTERS,
 ])
 const COMPLETENESS_VALUES = new Set(['complete', 'truncated', 'gapped'])
-const GROUP_STRING_FIELDS = [
-  'provider',
-  'native_provider',
-  'model',
-  'resolved_model',
-  'client_model',
-  'alias',
-  'endpoint',
-  'account_scope',
-  'revision',
-  'workload',
-  'phase',
-  'gap_class',
-  'cost_basis',
-]
-const GROUP_NUMBER_FIELDS = [
-  'attempts',
-  'unknown',
-  'ineligible',
-  'input_tokens',
-  'cached_tokens',
-  'write_tokens',
-  'uncached_input_tokens',
-  'latency_ms',
-  'estimated_miss_cost',
-  'unexplained_prefix_changes',
-  'prefix_change_measured',
-]
-const COUNT_FIELDS = [
-  'input_tokens',
-  'cached_tokens',
-  'write_tokens',
-  'uncached_input_tokens',
-]
-const DETAIL_STRING_FIELDS = [
-  'session_id',
-  'attempt_id',
-  'trace_id',
-  'provider',
-  'model',
-  'workload',
-  'phase',
-  'at',
-  'cause',
-  'evidence_gap',
-]
+const ROUTE_FLAGS = ['paid', 'free', 'direct', 'aliased', 'codex_via_grok']
+const TOKEN_COUNT_FIELDS = ['input_tokens', 'cached_tokens', 'write_tokens']
 
 function invalidFilter() {
   return { ok: false, status: 400, error: 'invalid_filter' }
@@ -153,20 +114,34 @@ export function parsePromptCacheFilters(searchParams) {
     else return invalidFilter()
   }
 
-  let limit = 20
+  let limit = 50
   if (searchParams.has('limit')) {
-    const value = searchParams.get('limit')
-    if (!/^[0-9]+$/.test(value ?? '')) return invalidFilter()
-    limit = Number(value)
-    if (!Number.isSafeInteger(limit) || String(limit) !== value) {
-      return invalidFilter()
-    }
-    if (limit < 1 || limit > 50) return invalidFilter()
+    const parsed = parseBoundedInteger(searchParams.get('limit'), 1, 200)
+    if (parsed === null) return invalidFilter()
+    limit = parsed
   }
 
   filter.details = details
   filter.limit = limit
+  for (const key of INTEGER_FILTERS) {
+    if (!searchParams.has(key)) continue
+    const parsed = parseBoundedInteger(
+      searchParams.get(key),
+      0,
+      MAX_LOOKBACK_SECONDS
+    )
+    if (parsed === null) return invalidFilter()
+    filter[key] = parsed
+  }
   return { ok: true, value: filter }
+}
+
+function parseBoundedInteger(value, minimum, maximum) {
+  if (typeof value !== 'string' || !/^[0-9]+$/.test(value)) return null
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || String(parsed) !== value) return null
+  if (parsed < minimum || parsed > maximum) return null
+  return parsed
 }
 
 function sqlPathRejected() {
@@ -245,6 +220,10 @@ function stringOrNull(value) {
   return typeof value === 'string' || value === null ? value : null
 }
 
+function booleanOrNull(value) {
+  return typeof value === 'boolean' || value === null ? value : null
+}
+
 function pushGap(gaps, gap) {
   if (!gaps.includes(gap)) gaps.push(gap)
 }
@@ -263,6 +242,53 @@ function normalizeRatio(value, gaps) {
   return null
 }
 
+function sanitizeRoute(value) {
+  if (value == null) return null
+  if (typeof value !== 'object' || Array.isArray(value)) return null
+  const route = {}
+  for (const key of ROUTE_FLAGS) {
+    const flag = value[key]
+    route[key] = flag === undefined ? null : booleanOrNull(flag)
+  }
+  return route
+}
+
+function sanitizeShortStrings(value) {
+  if (!Array.isArray(value)) return []
+  const strings = []
+  for (const entry of value) {
+    if (typeof entry !== 'string') continue
+    if (entry.length < 1 || entry.length > MAX_SHORT_STRING_LENGTH) continue
+    if (CONTROL_CHARACTER.test(entry)) continue
+    strings.push(entry)
+  }
+  return strings
+}
+
+function sanitizeTokenCounts(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const counts = {}
+  for (const key of TOKEN_COUNT_FIELDS) {
+    counts[key] = finiteOrNull(value[key])
+  }
+  return counts
+}
+
+function sanitizeTiming(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return {
+    start_time: stringOrNull(value.start_time),
+    predecessor_end_time: stringOrNull(value.predecessor_end_time),
+  }
+}
+
+function readFirstFollowup(value, gaps) {
+  if (typeof value === 'boolean' || value === null) return value
+  if (value === undefined) return null
+  pushGap(gaps, 'first_followup_rejected')
+  return null
+}
+
 function sanitizeGroup(source, gaps) {
   if (!source || typeof source !== 'object' || Array.isArray(source)) {
     pushGap(gaps, 'measured_rejected')
@@ -273,6 +299,7 @@ function sanitizeGroup(source, gaps) {
   const misses = finiteOrNull(source.misses)
   const hitRate = normalizeRatio(source.hit_rate, gaps)
   const tokenReuse = normalizeRatio(source.token_reuse, gaps)
+  const firstFollowup = readFirstFollowup(source.first_followup, gaps)
   if (
     measured === null ||
     hits === null ||
@@ -283,79 +310,83 @@ function sanitizeGroup(source, gaps) {
     return null
   }
 
-  const group = {}
-  for (const key of GROUP_STRING_FIELDS) {
-    group[key] = stringOrNull(source[key])
-  }
-  group.route = stringOrNull(source.route)
-  const firstFollowup = source.first_followup
-  group.first_followup =
-    typeof firstFollowup === 'string' ||
-    typeof firstFollowup === 'boolean' ||
-    firstFollowup === null
-      ? firstFollowup
-      : null
-  group.attempts = finiteOrNull(source.attempts)
-  group.measured = measured
-  group.hits = hits
-  group.misses = misses
-  for (const key of GROUP_NUMBER_FIELDS) {
-    if (key === 'attempts') continue
-    group[key] = finiteOrNull(source[key])
-  }
-  group.hit_rate = hitRate
-  group.token_reuse = tokenReuse
-  return group
-}
-
-function sanitizeCounts(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const counts = {}
-  for (const key of COUNT_FIELDS) {
-    counts[key] = finiteOrNull(value[key])
-  }
-  return counts
-}
-
-function sanitizePredecessor(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   return {
-    attempt_id: stringOrNull(value.attempt_id),
-    at: stringOrNull(value.at),
+    provider: stringOrNull(source.provider),
+    model: stringOrNull(source.model),
+    endpoint: stringOrNull(source.endpoint),
+    workload: stringOrNull(source.workload),
+    workload_source: stringOrNull(source.workload_source),
+    phase: stringOrNull(source.phase),
+    first_followup: firstFollowup,
+    history_kind: stringOrNull(source.history_kind),
+    history_confidence: stringOrNull(source.history_confidence),
+    attempt_class: stringOrNull(source.attempt_class),
+    baseline: booleanOrNull(
+      source.baseline === undefined ? null : source.baseline
+    ),
+    scope_break: booleanOrNull(
+      source.scope_break === undefined ? null : source.scope_break
+    ),
+    route: sanitizeRoute(source.route),
+    alias: stringOrNull(source.alias),
+    account_scope: stringOrNull(source.account_scope),
+    revision: stringOrNull(source.revision),
+    estimate_quality: stringOrNull(source.estimate_quality),
+    attempts: finiteOrNull(source.attempts),
+    measured,
+    hits,
+    misses,
+    unknown: finiteOrNull(source.unknown),
+    ineligible: finiteOrNull(source.ineligible),
+    input_tokens: finiteOrNull(source.input_tokens),
+    cached_tokens: finiteOrNull(source.cached_tokens),
+    write_tokens: finiteOrNull(source.write_tokens),
+    uncached_input_tokens: finiteOrNull(source.uncached_input_tokens),
+    hit_rate: hitRate,
+    hit_rate_numerator: finiteOrNull(source.hit_rate_numerator),
+    hit_rate_denominator: finiteOrNull(source.hit_rate_denominator),
+    token_reuse: tokenReuse,
+    token_reuse_numerator: finiteOrNull(source.token_reuse_numerator),
+    token_reuse_denominator: finiteOrNull(source.token_reuse_denominator),
+    prefix_change_measured: finiteOrNull(source.prefix_change_measured),
+    unexplained_prefix_changes: finiteOrNull(source.unexplained_prefix_changes),
+    latency_ms: finiteOrNull(source.latency_ms),
+    latency_samples: finiteOrNull(source.latency_samples),
+    estimated_cost_usd: finiteOrNull(source.estimated_cost_usd),
+    observed_cost_usd: finiteOrNull(source.observed_cost_usd),
+    price_basis: stringOrNull(source.price_basis),
   }
-}
-
-function sanitizeFieldChanges(value) {
-  if (!Array.isArray(value)) return []
-  const changes = []
-  for (const entry of value) {
-    if (typeof entry !== 'string') continue
-    if (entry.length < 1 || entry.length > MAX_FIELD_CHANGE_LENGTH) continue
-    if (CONTROL_CHARACTER.test(entry)) continue
-    changes.push(entry)
-  }
-  return changes
 }
 
 function sanitizeDetail(source) {
   if (!source || typeof source !== 'object' || Array.isArray(source)) {
     return null
   }
-  const detail = {}
-  for (const key of DETAIL_STRING_FIELDS) {
-    detail[key] = stringOrNull(source[key])
+  return {
+    call_id: stringOrNull(source.call_id),
+    predecessor_call_id: stringOrNull(source.predecessor_call_id),
+    session_id: stringOrNull(source.session_id),
+    gap_seconds: finiteOrNull(source.gap_seconds),
+    outcome: stringOrNull(source.outcome),
+    miss_reason: stringOrNull(source.miss_reason),
+    current: sanitizeTokenCounts(source.current),
+    predecessor: sanitizeTokenCounts(source.predecessor),
+    first_divergence_index: finiteOrNull(source.first_divergence_index),
+    settings_changed: sanitizeShortStrings(source.settings_changed),
+    route: sanitizeRoute(source.route),
+    timing: sanitizeTiming(source.timing),
+    evidence_limits: sanitizeShortStrings(source.evidence_limits),
   }
-  detail.gap_seconds = finiteOrNull(source.gap_seconds)
-  detail.predecessor = sanitizePredecessor(source.predecessor)
-  detail.counts = sanitizeCounts(source.counts)
-  detail.field_changes = sanitizeFieldChanges(source.field_changes)
-  detail.cause = stringOrNull(source.cause)
-  detail.evidence_gap = stringOrNull(source.evidence_gap)
-  return detail
+}
+
+function sanitizeStringList(value) {
+  if (!Array.isArray(value)) return []
+  return sanitizeShortStrings(value)
 }
 
 function sanitizeCoverage(source, gaps) {
-  const coverage = source && typeof source === 'object' ? source : {}
+  const coverage =
+    source && typeof source === 'object' && !Array.isArray(source) ? source : {}
   const completeness = coverage.completeness
   if (!COMPLETENESS_VALUES.has(completeness)) {
     pushGap(gaps, 'coverage_completeness_unrecognized')
@@ -363,22 +394,72 @@ function sanitizeCoverage(source, gaps) {
   const preservedGaps = []
   if (Array.isArray(coverage.gaps)) {
     for (const gap of coverage.gaps) {
-      if (typeof gap !== 'string' || gap.length < 1 || gap.length > 128) {
+      if (!gap || typeof gap !== 'object' || Array.isArray(gap)) {
+        pushGap(gaps, 'coverage_gap_rejected')
         continue
       }
-      if (CONTROL_CHARACTER.test(gap)) continue
-      pushGap(preservedGaps, gap)
+      preservedGaps.push({
+        kind: stringOrNull(gap.kind),
+        call_id: stringOrNull(gap.call_id),
+        session_id: stringOrNull(gap.session_id),
+      })
+    }
+  } else if (coverage.gaps != null) {
+    pushGap(gaps, 'coverage_gap_rejected')
+  }
+  for (const gap of gaps) {
+    preservedGaps.push({ kind: gap, call_id: null, session_id: null })
+  }
+  const ordinaryBaseline = sanitizeStringList(
+    coverage.ordinary_baseline_workloads
+  )
+  if (
+    Array.isArray(coverage.ordinary_baseline_workloads) &&
+    coverage.ordinary_baseline_workloads.some((entry) => entry !== 'ordinary')
+  ) {
+    pushGap(gaps, 'ordinary_baseline_rejected')
+    if (
+      !preservedGaps.some((gap) => gap.kind === 'ordinary_baseline_rejected')
+    ) {
+      preservedGaps.push({
+        kind: 'ordinary_baseline_rejected',
+        call_id: null,
+        session_id: null,
+      })
     }
   }
-  for (const gap of gaps) pushGap(preservedGaps, gap)
+  const truncation =
+    coverage.truncation &&
+    typeof coverage.truncation === 'object' &&
+    !Array.isArray(coverage.truncation)
+      ? coverage.truncation
+      : {}
   return {
     completeness: COMPLETENESS_VALUES.has(completeness)
       ? completeness
       : 'gapped',
-    truncated:
-      typeof coverage.truncated === 'boolean' ? coverage.truncated : null,
+    truncation: {
+      groups: typeof truncation.groups === 'boolean' ? truncation.groups : null,
+      details:
+        typeof truncation.details === 'boolean' ? truncation.details : null,
+    },
     gaps: preservedGaps,
-    sample_size: finiteOrNull(coverage.sample_size),
+    comparison_gap_seconds: finiteOrNull(coverage.comparison_gap_seconds),
+    comparison_gap_is_provider_ttl: booleanOrNull(
+      coverage.comparison_gap_is_provider_ttl === undefined
+        ? null
+        : coverage.comparison_gap_is_provider_ttl
+    ),
+    lookbehind_seconds: finiteOrNull(coverage.lookbehind_seconds),
+    estimate_quality: stringOrNull(coverage.estimate_quality),
+    producer_field_source: stringOrNull(coverage.producer_field_source),
+    scanned_in_window: finiteOrNull(coverage.scanned_in_window),
+    counted_sends: finiteOrNull(coverage.counted_sends),
+    predecessor_context_rows: finiteOrNull(coverage.predecessor_context_rows),
+    ordinary_baseline_workloads: ordinaryBaseline,
+    excluded_from_ordinary_baseline: sanitizeStringList(
+      coverage.excluded_from_ordinary_baseline
+    ),
   }
 }
 
