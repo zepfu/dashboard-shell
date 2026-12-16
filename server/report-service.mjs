@@ -5064,10 +5064,10 @@ export function buildSummaryQuery(searchParams) {
   const sql = `
 SELECT
     COUNT(*)::double precision AS traces,
-    SUM(COALESCE(sh.input_tokens, 0))::double precision AS token_in,
-    SUM(COALESCE(sh.output_tokens, 0))::double precision AS token_out,
-    SUM(COALESCE(sh.cache_read_input_tokens, 0))::double precision AS token_cache_input,
-    SUM(COALESCE(sh.cache_creation_input_tokens, 0))::double precision AS token_cache_creation,
+    (CASE WHEN COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens) ELSE NULL END)::double precision AS token_in,
+    (CASE WHEN COUNT(sh.output_tokens) = COUNT(*) THEN SUM(sh.output_tokens) ELSE NULL END)::double precision AS token_out,
+    (CASE WHEN COUNT(sh.cache_read_input_tokens) = COUNT(*) THEN SUM(sh.cache_read_input_tokens) ELSE NULL END)::double precision AS token_cache_input,
+    (CASE WHEN COUNT(sh.cache_creation_input_tokens) = COUNT(*) THEN SUM(sh.cache_creation_input_tokens) ELSE NULL END)::double precision AS token_cache_creation,
     SUM(COALESCE(sh.reasoning_tokens_reported, 0))::double precision AS token_reasoning_reported,
     SUM(COALESCE(sh.reasoning_tokens_estimated, 0))::double precision AS token_reasoning_estimated,
     SUM(${sessionHistoryTokenSignalExpression()})::double precision AS token_total,
@@ -11287,10 +11287,10 @@ async function loadQuotaReportFromDatabase() {
 function normalizeSummary(row) {
   return {
     traces: normalizeNumber(row.traces) ?? 0,
-    token_in: normalizeNumber(row.token_in) ?? 0,
-    token_out: normalizeNumber(row.token_out) ?? 0,
-    token_cache_input: normalizeNumber(row.token_cache_input) ?? 0,
-    token_cache_creation: normalizeNumber(row.token_cache_creation) ?? 0,
+    token_in: normalizeNumber(row.token_in),
+    token_out: normalizeNumber(row.token_out),
+    token_cache_input: normalizeNumber(row.token_cache_input),
+    token_cache_creation: normalizeNumber(row.token_cache_creation),
     token_reasoning_reported:
       normalizeNumber(row.token_reasoning_reported) ?? 0,
     token_reasoning_estimated:
@@ -13791,10 +13791,10 @@ SELECT
     NULL::double precision AS max_short_pct_special,
 
     COUNT(*)::double precision AS traces,
-    SUM(COALESCE(sh.input_tokens, 0))::double precision AS token_in,
-    SUM(COALESCE(sh.output_tokens, 0))::double precision AS token_out,
-    SUM(COALESCE(sh.cache_read_input_tokens, 0))::double precision AS token_cache_input,
-    SUM(COALESCE(sh.cache_creation_input_tokens, 0))::double precision AS token_cache_creation,
+    (CASE WHEN COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens) ELSE NULL END)::double precision AS token_in,
+    (CASE WHEN COUNT(sh.output_tokens) = COUNT(*) THEN SUM(sh.output_tokens) ELSE NULL END)::double precision AS token_out,
+    (CASE WHEN COUNT(sh.cache_read_input_tokens) = COUNT(*) THEN SUM(sh.cache_read_input_tokens) ELSE NULL END)::double precision AS token_cache_input,
+    (CASE WHEN COUNT(sh.cache_creation_input_tokens) = COUNT(*) THEN SUM(sh.cache_creation_input_tokens) ELSE NULL END)::double precision AS token_cache_creation,
 
     NULL::text AS reasoning_tokens_sources,
 

@@ -286,13 +286,9 @@ describe('prompt cache report API', () => {
     expect(sanitized.groups[0]).not.toHaveProperty('cost_basis')
     expect(sanitized.coverage.completeness).toBe('gapped')
     expect(sanitized.coverage).not.toHaveProperty('truncated')
-    expect(sanitized.coverage.gaps).toEqual([
-      {
-        kind: 'null_start_time',
-        call_id: 'call-1',
-        session_id: 'sess-1',
-      },
-    ])
+    expect(sanitized.coverage.gaps).toEqual([{ kind: 'null_start_time' }])
+    expect(sanitized.coverage.gaps[0]).not.toHaveProperty('call_id')
+    expect(sanitized.coverage.gaps[0]).not.toHaveProperty('session_id')
     expect(sanitized.coverage.ordinary_baseline_workloads).toEqual(['ordinary'])
     expect(sanitized.details[0]?.call_id).toBe('call-9')
     expect(sanitized.details[0]?.predecessor_call_id).toBe('call-8')
@@ -343,8 +339,8 @@ describe('prompt cache report API', () => {
     const rejected = sanitizePromptCacheReport(report)
     expect(rejected.groups[0]?.first_followup).toBeNull()
     expect(rejected.coverage.gaps).toEqual([
-      { kind: 'first_followup_rejected', call_id: null, session_id: null },
-      { kind: 'coverage_gap_rejected', call_id: null, session_id: null },
+      { kind: 'first_followup_rejected' },
+      { kind: 'coverage_gap_rejected' },
     ])
   })
 
