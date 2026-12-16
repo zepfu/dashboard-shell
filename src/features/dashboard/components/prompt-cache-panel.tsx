@@ -1,93 +1,107 @@
 /**
- * Prompt-cache window, population filters, and miss drill-down.
- * Rates come from the published report. This module does not read the clock.
+ * Prompt-cache windows, populations, and published-field miss drill-down.
+ * Rates come from the report. This module does not read the clock.
  */
-import { useId, useMemo, useState, type ReactElement } from 'react'
+import { useMemo, useState, type ReactElement } from 'react'
 
 export type PromptCacheLoadError = 'prompt_cache_contract_unavailable'
 
+const ROUTE_FLAGS = [
+  'direct',
+  'aliased',
+  'codex_via_grok',
+  'free',
+  'paid',
+] as const
+
+type RouteFlag = (typeof ROUTE_FLAGS)[number]
+
+export interface PromptCacheRoute {
+  direct?: boolean | null
+  aliased?: boolean | null
+  codex_via_grok?: boolean | null
+  free?: boolean | null
+  paid?: boolean | null
+}
+
 export interface PromptCacheGroup {
   provider: string
-  native_provider: string
   model: string
-  resolved_model: string
-  client_model: string
   alias: string | null
-  endpoint?: string
-  route: string | null
-  account_scope?: string
-  revision?: string
-  environment?: string | null
+  route: PromptCacheRoute
   workload: string
   phase: string
-  first_followup: string | boolean | null
-  gap_class: string | null
+  first_followup: boolean | null
+  history_kind: string
   attempts: number
   measured: number
   hits: number
   misses: number
   unknown: number
-  ineligible: number
+  ineligible?: number | null
   input_tokens: number | null
   cached_tokens: number | null
   write_tokens: number | null
   uncached_input_tokens: number | null
   hit_rate: number | null
+  hit_rate_numerator: number | null
+  hit_rate_denominator: number | null
   token_reuse: number | null
-  latency_ms: number | null
-  estimated_miss_cost: number | null
-  cost_basis: string | null
-  unexplained_prefix_changes?: number | null
+  token_reuse_numerator: number | null
+  token_reuse_denominator: number | null
+  latency_ms?: number | null
+  estimated_cost_usd: number | null
+  price_basis?: string | null
+  observed_cost_usd?: number | null
   prefix_change_measured?: number | null
+  unexplained_prefix_changes?: number | null
+  environment?: string | null
 }
 
-export interface PromptCacheDetailCounts {
+export interface PromptCacheTokenCounts {
   input_tokens: number | null
   cached_tokens: number | null
   write_tokens: number | null
   uncached_input_tokens: number | null
 }
 
-export interface PromptCachePredecessor {
-  attempt_id: string
-  at: string
-}
-
 /**
- * Raw detail rows may carry prompt, messages, or api_key. Those fields are
- * accepted so the published payload can be passed through, and are never rendered.
+ * Published details have no provider. prompt, messages, and api_key may be
+ * present on a raw row and are never rendered.
  */
 export interface PromptCacheDetail {
+  call_id: string
+  predecessor_call_id: string | null
   session_id: string
-  attempt_id: string
-  trace_id: string
-  provider: string
-  model: string
-  workload: string
-  phase: string
-  at: string
   gap_seconds: number | null
-  predecessor: PromptCachePredecessor | null
-  counts: PromptCacheDetailCounts | null
-  field_changes: string[]
-  cause: string | null
-  evidence_gap: string | null
+  outcome: string
+  miss_reason: string | null
+  settings_changed: string[]
+  evidence_limits: string[]
+  current: PromptCacheTokenCounts | null
+  predecessor: PromptCacheTokenCounts | null
+  timing: { start_time: string | null }
+  route: PromptCacheRoute
   prompt?: string
   messages?: unknown
   api_key?: string
 }
 
+export interface PromptCacheGap {
+  kind: string
+  call_id?: string | null
+  session_id?: string | null
+}
+
 export interface PromptCacheCoverage {
   completeness: string
-  truncated: boolean
-  gaps: string[]
+  truncation?: { groups?: boolean; details?: boolean }
+  gaps: PromptCacheGap[]
   sample_size?: number
 }
 
 export interface PromptCacheReport {
   schema_version?: number
-  since?: string
-  until?: string
   environment?: string | null
   groups: PromptCacheGroup[]
   details: PromptCacheDetail[]
@@ -119,42 +133,44 @@ const POPULATIONS: readonly { label: string; workload: string }[] = [
   { label: 'memory', workload: 'memory' },
 ]
 
-const PHASES = ['warm', 'cold', 'compaction', 'post_compaction'] as const
-
-const FOLLOWUP_FILTERS = [
-  { value: 'first_followup', label: 'first follow-up' },
-  { value: 'later', label: 'later' },
-  { value: 'none', label: 'none' },
+const PHASES = [
+  'warm',
+  'cold',
+  'compaction',
+  'post_compaction',
+  'overlap',
+  'unknown',
 ] as const
 
-const GAP_CLASSES = ['new', 'idle', 'none'] as const
+const HISTORY_KINDS = ['new', 'idle', 'continuing', 'unknown'] as const
 
 interface FilterState {
   workloads: string[]
   provider: string
   model: string
-  routeOrAlias: string
+  alias: string
+  routeFlag: string
   environment: string
   phase: string
   firstFollowup: string
-  gapClass: string
+  historyKind: string
 }
 
-function followupKind(
-  value: string | boolean | null | undefined
-): 'first_followup' | 'later' | 'none' | 'unknown' {
-  if (value === true || value === 'first_followup') return 'first_followup'
-  if (value === false || value === 'later') return 'later'
-  if (value === 'none' || value === null) return 'none'
+function followupLabel(value: boolean | null | undefined): string {
+  if (value === true) return 'first follow-up'
+  if (value === false) return 'later'
   return 'unknown'
 }
 
-function followupLabel(value: string | boolean | null | undefined): string {
-  const kind = followupKind(value)
-  if (kind === 'first_followup') return 'first follow-up'
-  if (kind === 'later') return 'later'
-  if (kind === 'none') return 'none'
-  return 'unknown'
+function matchesFollowup(
+  value: boolean | null | undefined,
+  filter: string
+): boolean {
+  if (filter === 'all') return true
+  if (filter === 'first') return value === true
+  if (filter === 'later') return value === false
+  if (filter === 'unknown') return value == null
+  return false
 }
 
 function formatWindow(
@@ -171,38 +187,22 @@ function formatWindow(
   }
 }
 
-function isNoTrafficGroup(group: PromptCacheGroup): boolean {
-  return (
-    group.attempts === 0 &&
-    group.measured === 0 &&
-    group.hits === 0 &&
-    group.unknown === 0 &&
-    group.ineligible === 0
-  )
+function asRoute(route: PromptCacheRoute | null | undefined): PromptCacheRoute {
+  if (route === null || route === undefined || typeof route !== 'object') {
+    return {}
+  }
+  return route
 }
 
-function hitRateText(group: PromptCacheGroup): {
-  text: string
-  smallSample: boolean
-} {
-  if (isNoTrafficGroup(group)) {
-    return { text: 'no traffic', smallSample: false }
-  }
-  if (group.measured <= 0) {
-    return { text: 'partial', smallSample: false }
-  }
-  return {
-    text: `${group.hits}/${group.measured}`,
-    smallSample: group.measured > 0 && group.measured < 5,
-  }
+function trueRouteFlags(
+  route: PromptCacheRoute | null | undefined
+): RouteFlag[] {
+  const value = asRoute(route)
+  return ROUTE_FLAGS.filter((flag) => value[flag] === true)
 }
 
-function tokenReuseText(group: PromptCacheGroup): string {
-  if (isNoTrafficGroup(group)) return 'no traffic'
-  const cached = group.cached_tokens
-  const input = group.input_tokens
-  if (cached === null || input === null || input <= 0) return 'not recorded'
-  return `${cached}/${input}`
+function routeFlagKey(route: PromptCacheRoute | null | undefined): string {
+  return trueRouteFlags(route).join('|')
 }
 
 function countText(value: number | null | undefined): string {
@@ -211,16 +211,60 @@ function countText(value: number | null | undefined): string {
   return String(value)
 }
 
+function isNoTrafficGroup(group: PromptCacheGroup): boolean {
+  const ineligible = group.ineligible ?? 0
+  return (
+    group.attempts === 0 &&
+    group.measured === 0 &&
+    group.hits === 0 &&
+    group.unknown === 0 &&
+    ineligible === 0 &&
+    group.hit_rate_numerator == null &&
+    group.hit_rate_denominator == null
+  )
+}
+
+function ratioText(
+  numerator: number | null,
+  denominator: number | null,
+  noTraffic: boolean
+): { text: string; smallSample: boolean } {
+  if (noTraffic) return { text: 'no traffic', smallSample: false }
+  if (numerator == null || denominator == null || denominator <= 0) {
+    return { text: 'partial', smallSample: false }
+  }
+  return {
+    text: `${numerator}/${denominator}`,
+    smallSample: denominator > 0 && denominator < 5,
+  }
+}
+
 function coverageIsPartial(coverage: PromptCacheCoverage | undefined): boolean {
   if (coverage === undefined) return false
-  return coverage.completeness === 'gapped' || coverage.truncated === true
+  return (
+    coverage.completeness === 'gapped' ||
+    coverage.completeness === 'partial' ||
+    coverage.truncation?.groups === true ||
+    coverage.truncation?.details === true
+  )
+}
+
+function coverageIsTruncated(
+  coverage: PromptCacheCoverage | undefined
+): boolean {
+  return (
+    coverage?.truncation?.groups === true ||
+    coverage?.truncation?.details === true
+  )
 }
 
 function groupEnvironment(
   group: PromptCacheGroup,
   report: PromptCacheReport
 ): string | null {
-  if (group.environment !== undefined) return group.environment
+  if (group.environment !== undefined && group.environment !== null) {
+    return group.environment
+  }
   return report.environment ?? null
 }
 
@@ -237,27 +281,15 @@ function matchesBase(
     return false
   }
   if (filters.phase !== 'all' && group.phase !== filters.phase) return false
-  if (
-    filters.firstFollowup !== 'all' &&
-    followupKind(group.first_followup) !== filters.firstFollowup
-  ) {
+  if (!matchesFollowup(group.first_followup, filters.firstFollowup))
     return false
-  }
   if (
-    filters.gapClass !== 'all' &&
-    (group.gap_class ?? 'none') !== filters.gapClass
+    filters.historyKind !== 'all' &&
+    group.history_kind !== filters.historyKind
   ) {
     return false
   }
   return true
-}
-
-function matchesRouteOrAlias(
-  group: PromptCacheGroup,
-  selected: string
-): boolean {
-  if (selected === 'all') return true
-  return group.route === selected || group.alias === selected
 }
 
 function uniqueSorted(values: Array<string | null | undefined>): string[] {
@@ -268,30 +300,76 @@ function uniqueSorted(values: Array<string | null | undefined>): string[] {
   return [...found].sort((left, right) => left.localeCompare(right))
 }
 
-function GroupCard({ group }: { group: PromptCacheGroup }): ReactElement {
-  const hitRate = hitRateText(group)
+function groupKey(group: PromptCacheGroup): string {
+  return [
+    group.provider,
+    group.model,
+    group.workload,
+    group.phase,
+    group.history_kind,
+    routeFlagKey(group.route),
+  ].join('\u0000')
+}
+
+function TokenCounts({
+  label,
+  counts,
+}: {
+  label: string
+  counts: PromptCacheTokenCounts | null
+}): ReactElement {
+  if (counts === null) return <p>{label} not recorded</p>
+  return (
+    <p>
+      {label} input {countText(counts.input_tokens)} cached{' '}
+      {countText(counts.cached_tokens)} write {countText(counts.write_tokens)}{' '}
+      uncached {countText(counts.uncached_input_tokens)}
+    </p>
+  )
+}
+
+function GroupCard({
+  group,
+  selected,
+  onSelect,
+}: {
+  group: PromptCacheGroup
+  selected: boolean
+  onSelect: () => void
+}): ReactElement {
+  const noTraffic = isNoTrafficGroup(group)
+  const hitRate = ratioText(
+    group.hit_rate_numerator,
+    group.hit_rate_denominator,
+    noTraffic
+  )
+  const tokenReuse = ratioText(
+    group.token_reuse_numerator,
+    group.token_reuse_denominator,
+    noTraffic
+  )
+  const flags = trueRouteFlags(group.route)
   return (
     <article
       aria-label={`${group.provider} ${group.model}`}
       data-provider={group.provider}
       data-model={group.model}
       data-workload={group.workload}
-      style={{
-        borderTop: '1px solid var(--border)',
-        padding: '6px 0',
-      }}
+      style={{ borderTop: '1px solid var(--border)', padding: '6px 0' }}
     >
+      <button type='button' aria-pressed={selected} onClick={onSelect}>
+        Select {group.provider} {group.model}
+      </button>
       <p>Provider {group.provider}</p>
       <p>Model {group.model}</p>
-      <p>Native provider {group.native_provider}</p>
-      <p>Resolved model {group.resolved_model}</p>
-      <p>Client model {group.client_model}</p>
-      <p>Alias {group.alias ?? 'none'}</p>
-      <p>Route {group.route ?? 'none'}</p>
+      <p>
+        Alias {group.alias == null || group.alias === '' ? 'none' : group.alias}
+      </p>
+      <p>Route flags {flags.length > 0 ? flags.join(', ') : 'none'}</p>
       <p>Workload {group.workload}</p>
       <p>Phase {group.phase}</p>
+      <p>History {group.history_kind}</p>
       <p>First follow-up {followupLabel(group.first_followup)}</p>
-      <p>Gap class {group.gap_class ?? 'none'}</p>
       <p>
         Request hit rate{' '}
         <span data-testid='request-hit-rate'>{hitRate.text}</span>
@@ -299,8 +377,9 @@ function GroupCard({ group }: { group: PromptCacheGroup }): ReactElement {
       {hitRate.smallSample ? <p>small sample</p> : null}
       <p>
         Input-token reuse{' '}
-        <span data-testid='input-token-reuse'>{tokenReuseText(group)}</span>
+        <span data-testid='input-token-reuse'>{tokenReuse.text}</span>
       </p>
+      {tokenReuse.smallSample ? <p>small sample</p> : null}
       <p>Unknown {countText(group.unknown)}</p>
       <p>Ineligible {countText(group.ineligible)}</p>
       <p>Uncached input tokens {countText(group.uncached_input_tokens)}</p>
@@ -308,63 +387,58 @@ function GroupCard({ group }: { group: PromptCacheGroup }): ReactElement {
       <p>Cached tokens {countText(group.cached_tokens)}</p>
       <p>
         Latency{' '}
-        {group.latency_ms === null ? 'not recorded' : `${group.latency_ms} ms`}
+        {typeof group.latency_ms === 'number'
+          ? `${group.latency_ms} ms`
+          : 'not recorded'}
       </p>
       <p>
-        Estimated miss cost{' '}
-        <span data-testid='estimated-miss-cost'>
-          {group.estimated_miss_cost === null
+        Estimated cost{' '}
+        <span data-testid='estimated-cost'>
+          {group.estimated_cost_usd == null
             ? 'unavailable'
-            : String(group.estimated_miss_cost)}
+            : String(group.estimated_cost_usd)}
         </span>
       </p>
-      {group.cost_basis !== null && group.cost_basis !== '' ? (
+      {group.price_basis != null && group.price_basis !== '' ? (
         <p>
-          Cost basis <span data-testid='cost-basis'>{group.cost_basis}</span>
+          Price basis <span data-testid='price-basis'>{group.price_basis}</span>
         </p>
+      ) : null}
+      {typeof group.observed_cost_usd === 'number' ? (
+        <p>Observed cost {String(group.observed_cost_usd)}</p>
       ) : null}
     </article>
   )
 }
 
 function DetailCard({ detail }: { detail: PromptCacheDetail }): ReactElement {
-  const counts = detail.counts
+  const limits = detail.evidence_limits ?? []
+  const settings = detail.settings_changed ?? []
   return (
-    <article aria-label={`Attempt ${detail.attempt_id}`}>
-      <p>Attempt {detail.attempt_id}</p>
-      <p>At {detail.at}</p>
-      {detail.predecessor !== null ? (
-        <p>
-          Predecessor attempt {detail.predecessor.attempt_id} at{' '}
-          {detail.predecessor.at}
-        </p>
-      ) : (
-        <p>Predecessor evidence gap {detail.evidence_gap ?? 'not recorded'}</p>
-      )}
+    <article aria-label={`Call ${detail.call_id}`}>
+      <p>Call {detail.call_id}</p>
+      <p>
+        {detail.predecessor_call_id
+          ? `Predecessor ${detail.predecessor_call_id}`
+          : 'no predecessor'}
+      </p>
       <p>Gap seconds {countText(detail.gap_seconds)}</p>
+      <TokenCounts label='Current tokens' counts={detail.current} />
+      <TokenCounts label='Predecessor tokens' counts={detail.predecessor} />
       <p>
-        Counts input {countText(counts?.input_tokens)} cached{' '}
-        {countText(counts?.cached_tokens)} write{' '}
-        {countText(counts?.write_tokens)} uncached{' '}
-        {countText(counts?.uncached_input_tokens)}
+        Settings changed {settings.length > 0 ? settings.join(', ') : 'none'}
       </p>
-      <p>
-        Field changes{' '}
-        {detail.field_changes.length > 0
-          ? detail.field_changes.join(', ')
-          : 'none'}
-      </p>
-      {detail.cause !== null && detail.cause !== '' ? (
-        <p>Cause {detail.cause}</p>
+      {detail.miss_reason != null && detail.miss_reason !== '' ? (
+        <p>Miss reason {detail.miss_reason}</p>
       ) : null}
-      {detail.evidence_gap !== null && detail.evidence_gap !== '' ? (
-        <p>Evidence gap {detail.evidence_gap}</p>
-      ) : null}
-      {detail.cause === null && detail.evidence_gap === null ? (
-        <p>Evidence gap not recorded</p>
+      {limits.length > 0 ? <p>Evidence limits {limits.join(', ')}</p> : null}
+      {(detail.miss_reason == null || detail.miss_reason === '') &&
+      limits.length === 0 ? (
+        <p>Evidence limits not recorded</p>
       ) : null}
       <p>Session {detail.session_id}</p>
-      <p>Trace {detail.trace_id}</p>
+      <p>Start time {detail.timing?.start_time ?? 'not recorded'}</p>
+      <p>Route flags {trueRouteFlags(detail.route).join(', ') || 'none'}</p>
     </article>
   )
 }
@@ -374,16 +448,17 @@ export function PromptCachePanel({
   now,
   loadError,
 }: PromptCachePanelProps): ReactElement {
-  const baseId = useId()
   const [windowId, setWindowId] = useState<WindowId>('24h')
   const [workloads, setWorkloads] = useState<string[]>(['ordinary'])
   const [provider, setProvider] = useState('all')
   const [model, setModel] = useState('all')
-  const [routeOrAlias, setRouteOrAlias] = useState('all')
+  const [alias, setAlias] = useState('all')
+  const [routeFlag, setRouteFlag] = useState('all')
   const [environment, setEnvironment] = useState('all')
   const [phase, setPhase] = useState('all')
   const [firstFollowup, setFirstFollowup] = useState('all')
-  const [gapClass, setGapClass] = useState('all')
+  const [historyKind, setHistoryKind] = useState('all')
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
 
   const range = formatWindow(now, WINDOW_MS[windowId])
   const filters = useMemo<FilterState>(
@@ -391,21 +466,23 @@ export function PromptCachePanel({
       workloads,
       provider,
       model,
-      routeOrAlias,
+      alias,
+      routeFlag,
       environment,
       phase,
       firstFollowup,
-      gapClass,
+      historyKind,
     }),
     [
       workloads,
       provider,
       model,
-      routeOrAlias,
+      alias,
+      routeFlag,
       environment,
       phase,
       firstFollowup,
-      gapClass,
+      historyKind,
     ]
   )
 
@@ -416,14 +493,52 @@ export function PromptCachePanel({
 
   const visibleGroups = useMemo(
     () =>
-      populationGroups.filter(
-        (group) =>
-          (filters.provider === 'all' || group.provider === filters.provider) &&
-          (filters.model === 'all' || group.model === filters.model) &&
-          matchesRouteOrAlias(group, filters.routeOrAlias)
-      ),
+      populationGroups.filter((group) => {
+        if (filters.provider !== 'all' && group.provider !== filters.provider) {
+          return false
+        }
+        if (filters.model !== 'all' && group.model !== filters.model)
+          return false
+        if (filters.alias !== 'all' && group.alias !== filters.alias)
+          return false
+        if (
+          filters.routeFlag !== 'all' &&
+          asRoute(group.route)[filters.routeFlag as RouteFlag] !== true
+        ) {
+          return false
+        }
+        return true
+      }),
     [populationGroups, filters]
   )
+
+  const selectedGroup = useMemo(() => {
+    const clicked = visibleGroups.find(
+      (group) => groupKey(group) === selectedKey
+    )
+    if (clicked !== undefined) return clicked
+    if (filters.provider === 'all' || filters.model === 'all') return undefined
+    const pair = visibleGroups.filter(
+      (group) =>
+        group.provider === filters.provider && group.model === filters.model
+    )
+    return pair.length === 1 ? pair[0] : undefined
+  }, [visibleGroups, selectedKey, filters.provider, filters.model])
+
+  const details = useMemo(() => {
+    if (
+      report === null ||
+      loadError !== undefined ||
+      selectedGroup === undefined
+    ) {
+      return []
+    }
+    const flags = routeFlagKey(selectedGroup.route)
+    return report.details.filter(
+      (detail) =>
+        detail.outcome === 'miss' && routeFlagKey(detail.route) === flags
+    )
+  }, [report, loadError, selectedGroup])
 
   const providerOptions = uniqueSorted(
     populationGroups.map((group) => group.provider)
@@ -436,8 +551,8 @@ export function PromptCachePanel({
       )
       .map((group) => group.model)
   )
-  const routeOptions = uniqueSorted(
-    populationGroups.flatMap((group) => [group.route, group.alias])
+  const aliasOptions = uniqueSorted(
+    populationGroups.map((group) => group.alias)
   )
   const environmentOptions = uniqueSorted(
     report === null
@@ -447,32 +562,6 @@ export function PromptCachePanel({
           ...report.groups.map((group) => groupEnvironment(group, report)),
         ]
   )
-
-  const details = useMemo(() => {
-    if (report === null || loadError !== undefined) return []
-    const pairSelected = filters.provider !== 'all' && filters.model !== 'all'
-    return report.details.filter((detail) => {
-      if (!filters.workloads.includes(detail.workload)) return false
-      if (filters.phase !== 'all' && detail.phase !== filters.phase)
-        return false
-      const pairVisible = visibleGroups.some(
-        (group) =>
-          group.provider === detail.provider && group.model === detail.model
-      )
-      if (!pairVisible) return false
-      if (pairSelected) {
-        return (
-          detail.provider === filters.provider && detail.model === filters.model
-        )
-      }
-      if (filters.provider !== 'all' && detail.provider !== filters.provider) {
-        return false
-      }
-      if (filters.model !== 'all' && detail.model !== filters.model)
-        return false
-      return true
-    })
-  }, [report, loadError, filters, visibleGroups])
 
   function toggleWorkload(workload: string): void {
     setWorkloads((current) =>
@@ -571,16 +660,31 @@ export function PromptCachePanel({
             </select>
           </label>
           <label>
-            Route or alias
+            Alias
             <select
-              aria-label='Route or alias'
-              value={routeOrAlias}
-              onChange={(event) => setRouteOrAlias(event.target.value)}
+              aria-label='Alias'
+              value={alias}
+              onChange={(event) => setAlias(event.target.value)}
             >
-              <option value='all'>All routes or aliases</option>
-              {routeOptions.map((option) => (
+              <option value='all'>All aliases</option>
+              {aliasOptions.map((option) => (
                 <option key={option} value={option}>
                   {option}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Route flag
+            <select
+              aria-label='Route flag'
+              value={routeFlag}
+              onChange={(event) => setRouteFlag(event.target.value)}
+            >
+              <option value='all'>All route flags</option>
+              {ROUTE_FLAGS.map((flag) => (
+                <option key={flag} value={flag}>
+                  {flag}
                 </option>
               ))}
             </select>
@@ -618,28 +722,25 @@ export function PromptCachePanel({
           <label>
             First follow-up
             <select
-              id={`${baseId}-followup`}
               aria-label='First follow-up'
               value={firstFollowup}
               onChange={(event) => setFirstFollowup(event.target.value)}
             >
               <option value='all'>All follow-ups</option>
-              {FOLLOWUP_FILTERS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
+              <option value='first'>first follow-up</option>
+              <option value='later'>later</option>
+              <option value='unknown'>unknown</option>
             </select>
           </label>
           <label>
-            Gap class
+            History
             <select
-              aria-label='Gap class'
-              value={gapClass}
-              onChange={(event) => setGapClass(event.target.value)}
+              aria-label='History'
+              value={historyKind}
+              onChange={(event) => setHistoryKind(event.target.value)}
             >
-              <option value='all'>All gap classes</option>
-              {GAP_CLASSES.map((option) => (
+              <option value='all'>All history kinds</option>
+              {HISTORY_KINDS.map((option) => (
                 <option key={option} value={option}>
                   {option}
                 </option>
@@ -649,10 +750,14 @@ export function PromptCachePanel({
           {showGroups && coverage !== undefined ? (
             <div data-testid='prompt-cache-coverage'>
               <p>Completeness {coverage.completeness}</p>
-              <p>{coverage.truncated ? 'truncated' : 'not truncated'}</p>
+              <p>
+                {coverageIsTruncated(coverage) ? 'truncated' : 'not truncated'}
+              </p>
               <p>
                 Gaps{' '}
-                {coverage.gaps.length > 0 ? coverage.gaps.join(', ') : 'none'}
+                {coverage.gaps.length > 0
+                  ? coverage.gaps.map((gap) => gap.kind).join(', ')
+                  : 'none'}
               </p>
               {coverageIsPartial(coverage) ? <p>partial</p> : null}
             </div>
@@ -660,12 +765,18 @@ export function PromptCachePanel({
           {showGroups && visibleGroups.length > 0 ? (
             visibleGroups.map((group) => (
               <GroupCard
-                key={`${group.provider}:${group.model}:${group.workload}:${group.phase}:${group.route ?? ''}`}
+                key={groupKey(group)}
                 group={group}
+                selected={
+                  selectedGroup !== undefined &&
+                  groupKey(selectedGroup) === groupKey(group)
+                }
+                onSelect={() => {
+                  const key = groupKey(group)
+                  setSelectedKey((current) => (current === key ? null : key))
+                }}
               />
             ))
-          ) : showGroups ? (
-            <p>no traffic</p>
           ) : (
             <p>no traffic</p>
           )}
@@ -674,7 +785,7 @@ export function PromptCachePanel({
               <h4>Miss drill-down</h4>
               {details.map((detail) => (
                 <DetailCard
-                  key={`${detail.attempt_id}:${detail.at}`}
+                  key={`${detail.call_id}:${detail.timing?.start_time ?? ''}`}
                   detail={detail}
                 />
               ))}

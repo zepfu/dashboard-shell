@@ -1,139 +1,163 @@
 {
   "schema_version": 1,
-  "since": "2026-12-15T12:00:00.000Z",
-  "until": "2026-12-16T12:00:00.000Z",
-  "environment": "litellm-alpha",
   "groups": [
     {
       "provider": "muse",
-      "native_provider": "muse",
       "model": "muse-2",
-      "resolved_model": "muse-2",
-      "client_model": "alias-muse",
       "alias": "alias-muse",
-      "endpoint": "chat",
-      "route": "codex-via-grok",
-      "account_scope": "alpha",
-      "revision": "rev-a",
       "workload": "ordinary",
       "phase": "warm",
-      "first_followup": "later",
-      "gap_class": "none",
+      "first_followup": false,
+      "history_kind": "continuing",
+      "route": {
+        "paid": null,
+        "free": false,
+        "direct": true,
+        "aliased": false,
+        "codex_via_grok": false
+      },
       "attempts": 4,
       "measured": 3,
       "hits": 2,
       "misses": 1,
       "unknown": 1,
-      "ineligible": 0,
+      "ineligible": null,
       "input_tokens": 1000,
       "cached_tokens": 250,
       "write_tokens": 40,
       "uncached_input_tokens": 750,
-      "hit_rate": 0.6666666667,
+      "hit_rate": 0.666667,
+      "hit_rate_numerator": 2,
+      "hit_rate_denominator": 3,
       "token_reuse": 0.25,
-      "latency_ms": 120,
-      "estimated_miss_cost": null,
-      "cost_basis": null,
-      "unexplained_prefix_changes": null,
-      "prefix_change_measured": null
+      "token_reuse_numerator": 250,
+      "token_reuse_denominator": 1000,
+      "latency_ms": null,
+      "estimated_cost_usd": null,
+      "price_basis": null,
+      "observed_cost_usd": null,
+      "prefix_change_measured": 0,
+      "unexplained_prefix_changes": 0
     },
     {
       "provider": "nous",
-      "native_provider": "nous",
       "model": "nous-free",
-      "resolved_model": "nous-free",
-      "client_model": "client-nous",
       "alias": null,
-      "endpoint": "chat",
-      "route": "direct",
-      "account_scope": "free",
-      "revision": "rev-b",
       "workload": "validation",
       "phase": "cold",
-      "first_followup": "none",
-      "gap_class": "new",
+      "first_followup": null,
+      "history_kind": "new",
+      "route": {
+        "paid": null,
+        "free": false,
+        "direct": true,
+        "aliased": false,
+        "codex_via_grok": false
+      },
       "attempts": 2,
       "measured": 0,
       "hits": 0,
       "misses": 0,
       "unknown": 2,
-      "ineligible": 0,
+      "ineligible": null,
       "input_tokens": null,
       "cached_tokens": null,
       "write_tokens": null,
       "uncached_input_tokens": null,
       "hit_rate": null,
+      "hit_rate_numerator": null,
+      "hit_rate_denominator": null,
       "token_reuse": null,
+      "token_reuse_numerator": null,
+      "token_reuse_denominator": null,
       "latency_ms": null,
-      "estimated_miss_cost": null,
-      "cost_basis": null,
-      "unexplained_prefix_changes": null,
-      "prefix_change_measured": null
+      "estimated_cost_usd": null,
+      "price_basis": null,
+      "observed_cost_usd": null
     },
     {
-      "provider": "grok",
-      "native_provider": "xai",
+      "provider": "xai",
       "model": "grok-3",
-      "resolved_model": "grok-3",
-      "client_model": "grok",
       "alias": "grok",
-      "endpoint": "responses",
-      "route": "aliased",
-      "account_scope": "paid",
-      "revision": "rev-c",
       "workload": "subagent",
       "phase": "post_compaction",
-      "first_followup": "first_followup",
-      "gap_class": "idle",
-      "attempts": 5,
+      "first_followup": true,
+      "history_kind": "idle",
+      "route": {
+        "paid": null,
+        "free": false,
+        "direct": false,
+        "aliased": false,
+        "codex_via_grok": true
+      },
+      "attempts": 4,
       "measured": 4,
       "hits": 1,
       "misses": 3,
       "unknown": 0,
-      "ineligible": 1,
+      "ineligible": null,
       "input_tokens": 400,
       "cached_tokens": 0,
       "write_tokens": 80,
       "uncached_input_tokens": 400,
       "hit_rate": 0.25,
+      "hit_rate_numerator": 1,
+      "hit_rate_denominator": 4,
       "token_reuse": 0,
-      "latency_ms": 800,
-      "estimated_miss_cost": 0.12,
-      "cost_basis": "published-list",
-      "unexplained_prefix_changes": 1,
-      "prefix_change_measured": 1
+      "token_reuse_numerator": 0,
+      "token_reuse_denominator": 400,
+      "latency_ms": null,
+      "estimated_cost_usd": 0.12,
+      "price_basis": "observed_response_cost",
+      "observed_cost_usd": null
     }
   ],
   "details": [
     {
+      "call_id": "att-9",
+      "predecessor_call_id": "att-8",
       "session_id": "sess-1",
-      "attempt_id": "att-9",
-      "trace_id": "tr-9",
-      "provider": "muse",
-      "model": "muse-2",
-      "workload": "ordinary",
-      "phase": "warm",
-      "at": "2026-12-16T01:00:00.000Z",
       "gap_seconds": 120,
-      "predecessor": {
-        "attempt_id": "att-8",
-        "at": "2026-12-16T00:58:00.000Z"
-      },
-      "counts": {
+      "outcome": "miss",
+      "miss_reason": null,
+      "settings_changed": ["toolset"],
+      "evidence_limits": ["no_raw_content"],
+      "current": {
         "input_tokens": 100,
         "cached_tokens": 0,
         "write_tokens": 10,
         "uncached_input_tokens": 100
       },
-      "field_changes": ["toolset"],
-      "cause": null,
-      "evidence_gap": "miss reason not recorded"
+      "predecessor": {
+        "input_tokens": 80,
+        "cached_tokens": 20,
+        "write_tokens": 0,
+        "uncached_input_tokens": 60
+      },
+      "timing": {
+        "start_time": "2026-12-16T01:00:00.000Z"
+      },
+      "route": {
+        "paid": null,
+        "free": false,
+        "direct": true,
+        "aliased": false,
+        "codex_via_grok": false
+      }
     }
   ],
   "coverage": {
     "completeness": "gapped",
-    "truncated": false,
-    "gaps": ["missing_counters"],
-    "sample_size": 11
+    "truncation": {
+      "groups": false,
+      "details": false
+    },
+    "gaps": [
+      {
+        "kind": "missing_counters",
+        "call_id": null,
+        "session_id": null
+      }
+    ]
   }
 }

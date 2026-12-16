@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import {
   PromptCachePanel,
+  type PromptCacheDetail,
   type PromptCacheGroup,
   type PromptCacheReport,
 } from './prompt-cache-panel'
@@ -24,38 +25,36 @@ function groupArticle(provider: string, model: string) {
   return screen.getByRole('article', { name: `${provider} ${model}` })
 }
 
-test('default population shows muse and hides validation rows until selected', async () => {
+test('default population shows muse and alias and hides validation', async () => {
   const user = userEvent.setup()
   renderPanel()
 
-  expect(groupArticle('muse', 'muse-2')).toBeTruthy()
-  expect(screen.queryByText('nous-free')).toBeNull()
-  expect(screen.queryByText('client-nous')).toBeNull()
+  const muse = groupArticle('muse', 'muse-2')
+  expect(muse).toHaveTextContent('alias-muse')
+  expect(muse).toHaveTextContent('Model muse-2')
+  expect(muse).toHaveTextContent('Route flags direct')
+  expect(muse).toHaveTextContent('History continuing')
+  expect(muse).toHaveTextContent('First follow-up later')
+  expect(screen.queryByRole('article', { name: 'nous nous-free' })).toBeNull()
+  expect(muse.textContent).not.toMatch(/\bfalse\b/)
 
   await user.click(screen.getByRole('checkbox', { name: 'validation' }))
 
   const nous = groupArticle('nous', 'nous-free')
-  expect(nous).toBeTruthy()
   expect(within(nous).getByTestId('request-hit-rate')).toHaveTextContent(
     'partial'
   )
   expect(within(nous).getByTestId('request-hit-rate')).not.toHaveTextContent(
     '0'
   )
+  expect(within(nous).getByTestId('input-token-reuse')).not.toHaveTextContent(
+    '0'
+  )
   expect(nous).not.toHaveTextContent('0/0')
   expect(nous).not.toHaveTextContent('no traffic')
 })
 
-test('shows native provider, resolved model, and client model alias', () => {
-  renderPanel()
-  const muse = groupArticle('muse', 'muse-2')
-
-  expect(muse).toHaveTextContent('Native provider muse')
-  expect(muse).toHaveTextContent('Resolved model muse-2')
-  expect(muse).toHaveTextContent('Client model alias-muse')
-})
-
-test('shows request hit rate and input-token reuse numerators and denominators', () => {
+test('shows hit rate and token reuse numerators and denominators', () => {
   renderPanel()
   const muse = groupArticle('muse', 'muse-2')
 
@@ -77,36 +76,36 @@ test('shows request hit rate and input-token reuse numerators and denominators',
   expect(screen.getByTestId('prompt-cache-coverage')).toHaveTextContent(
     'partial'
   )
+  expect(screen.getByTestId('prompt-cache-coverage')).toHaveTextContent(
+    'not truncated'
+  )
 })
 
-test('muse miss cost is unavailable and grok shows 0.12 when subagent is included', async () => {
+test('muse cost is unavailable and the subagent row shows 0.12', async () => {
   const user = userEvent.setup()
   renderPanel()
 
   expect(
-    within(groupArticle('muse', 'muse-2')).getByTestId('estimated-miss-cost')
+    within(groupArticle('muse', 'muse-2')).getByTestId('estimated-cost')
   ).toHaveTextContent('unavailable')
   expect(screen.queryByText('0.12')).toBeNull()
-  expect(screen.queryByText('grok-3')).toBeNull()
+  expect(screen.queryByRole('article', { name: 'xai grok-3' })).toBeNull()
 
   await user.click(screen.getByRole('checkbox', { name: 'subagent' }))
 
-  const grok = groupArticle('grok', 'grok-3')
-  expect(grok).toHaveTextContent('Native provider xai')
-  expect(grok).toHaveTextContent('Resolved model grok-3')
-  expect(within(grok).getByTestId('estimated-miss-cost')).toHaveTextContent(
-    '0.12'
-  )
-  expect(within(grok).getByTestId('cost-basis')).toHaveTextContent(
-    'published-list'
+  const grok = groupArticle('xai', 'grok-3')
+  expect(grok).toHaveTextContent('Alias grok')
+  expect(grok).toHaveTextContent('Route flags codex_via_grok')
+  expect(grok).toHaveTextContent('first follow-up')
+  expect(within(grok).getByTestId('estimated-cost')).toHaveTextContent('0.12')
+  expect(within(grok).getByTestId('price-basis')).toHaveTextContent(
+    'observed_response_cost'
   )
   expect(within(grok).getByTestId('request-hit-rate')).toHaveTextContent('1/4')
   expect(within(grok).getByTestId('input-token-reuse')).toHaveTextContent(
     '0/400'
   )
-  expect(
-    within(groupArticle('muse', 'muse-2')).getByTestId('estimated-miss-cost')
-  ).toHaveTextContent('unavailable')
+  expect(grok.textContent).not.toMatch(/\btrue\b/)
 })
 
 test('empty groups show no traffic and no fake zero rate', () => {
@@ -129,6 +128,10 @@ test('a measured zero hit rate displays 0 and is not no traffic', () => {
     misses: 2,
     measured: 2,
     hit_rate: 0,
+    hit_rate_numerator: 0,
+    hit_rate_denominator: 2,
+    token_reuse_numerator: 0,
+    token_reuse_denominator: 20,
     cached_tokens: 0,
     input_tokens: 20,
     token_reuse: 0,
@@ -139,7 +142,7 @@ test('a measured zero hit rate displays 0 and is not no traffic', () => {
     details: [],
     coverage: {
       completeness: 'complete',
-      truncated: false,
+      truncation: { groups: false, details: false },
       gaps: [],
     },
   })
@@ -150,8 +153,35 @@ test('a measured zero hit rate displays 0 and is not no traffic', () => {
   expect(muse).toHaveTextContent('small sample')
 })
 
-test('drill-down shows predecessor, gap, field change, and evidence without secrets', async () => {
+test('selecting the ordinary group shows its miss drill-down and hides secrets', async () => {
   const user = userEvent.setup()
+  const other: PromptCacheDetail = {
+    call_id: 'att-other',
+    predecessor_call_id: null,
+    session_id: 'sess-other',
+    gap_seconds: 9,
+    outcome: 'miss',
+    miss_reason: 'other session gap',
+    settings_changed: ['instructions'],
+    evidence_limits: [],
+    current: {
+      input_tokens: 1,
+      cached_tokens: 0,
+      write_tokens: 0,
+      uncached_input_tokens: 1,
+    },
+    predecessor: null,
+    timing: { start_time: '2026-12-16T02:00:00.000Z' },
+    route: {
+      direct: false,
+      aliased: false,
+      codex_via_grok: true,
+      free: false,
+      paid: null,
+    },
+    prompt: 'OTHER_SESSION_PROMPT',
+    api_key: 'sk-OTHER_KEY',
+  }
   renderPanel({
     ...fixture,
     details: [
@@ -161,56 +191,37 @@ test('drill-down shows predecessor, gap, field change, and evidence without secr
         api_key: 'sk-INJECTED_KEY',
         messages: [{ role: 'user', content: 'INJECTED_MESSAGE_TEXT' }],
       },
-      {
-        session_id: 'sess-other',
-        attempt_id: 'att-other',
-        trace_id: 'tr-other',
-        provider: 'grok',
-        model: 'grok-3',
-        workload: 'subagent',
-        phase: 'post_compaction',
-        at: '2026-12-16T02:00:00.000Z',
-        gap_seconds: 9,
-        predecessor: null,
-        counts: {
-          input_tokens: 1,
-          cached_tokens: 0,
-          write_tokens: 0,
-          uncached_input_tokens: 1,
-        },
-        field_changes: ['instructions'],
-        cause: null,
-        evidence_gap: 'other session gap',
-        prompt: 'OTHER_SESSION_PROMPT',
-        api_key: 'sk-OTHER_KEY',
-      },
+      other,
     ],
   })
 
-  await user.selectOptions(
-    screen.getByRole('combobox', { name: 'Provider' }),
-    'muse'
-  )
-  await user.selectOptions(
-    screen.getByRole('combobox', { name: 'Model' }),
-    'muse-2'
-  )
+  expect(screen.queryByRole('article', { name: 'Call att-9' })).toBeNull()
 
-  const detail = screen.getByRole('article', { name: 'Attempt att-9' })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+
+  const detail = screen.getByRole('article', { name: 'Call att-9' })
   expect(detail).toHaveTextContent('att-8')
   expect(detail).toHaveTextContent('att-9')
   expect(detail).toHaveTextContent('120')
   expect(detail).toHaveTextContent('toolset')
-  expect(detail).toHaveTextContent('miss reason not recorded')
   expect(detail).toHaveTextContent('sess-1')
-  expect(detail).toHaveTextContent('tr-9')
-  expect(detail).toHaveTextContent('2026-12-16T00:58:00.000Z')
-  expect(screen.queryByText('sess-other')).toBeNull()
-  expect(screen.queryByText('INJECTED_PROMPT_TEXT')).toBeNull()
-  expect(screen.queryByText('INJECTED_MESSAGE_TEXT')).toBeNull()
-  expect(screen.queryByText('sk-INJECTED_KEY')).toBeNull()
-  expect(screen.queryByText('OTHER_SESSION_PROMPT')).toBeNull()
-  expect(screen.queryByText('sk-OTHER_KEY')).toBeNull()
+  expect(detail).toHaveTextContent('2026-12-16T01:00:00.000Z')
+  expect(detail).toHaveTextContent('no_raw_content')
+  expect(screen.queryByRole('article', { name: 'Call att-other' })).toBeNull()
+  expect(document.body.textContent).not.toContain('INJECTED_PROMPT_TEXT')
+  expect(document.body.textContent).not.toContain('INJECTED_MESSAGE_TEXT')
+  expect(document.body.textContent).not.toContain('sk-INJECTED_KEY')
+  expect(document.body.textContent).not.toContain('OTHER_SESSION_PROMPT')
+  expect(document.body.textContent).not.toContain('sk-OTHER_KEY')
+
+  await user.click(screen.getByRole('checkbox', { name: 'subagent' }))
+  await user.click(screen.getByRole('button', { name: 'Select xai grok-3' }))
+
+  const otherDetail = screen.getByRole('article', { name: 'Call att-other' })
+  expect(otherDetail).toHaveTextContent('no predecessor')
+  expect(otherDetail).toHaveTextContent('sess-other')
+  expect(screen.queryByRole('article', { name: 'Call att-9' })).toBeNull()
+  expect(document.body.textContent).not.toContain('OTHER_SESSION_PROMPT')
 })
 
 test('switching the window from 24h to 1h changes the visible since', async () => {
@@ -230,34 +241,28 @@ test('switching the window from 24h to 1h changes the visible since', async () =
   expect(since).toHaveTextContent('2026-12-16T11:00:00.000Z')
   expect(since).not.toHaveTextContent('2026-12-15T12:00:00.000Z')
   expect(until).toHaveTextContent(NOW)
-
-  await user.click(screen.getByRole('button', { name: '48h' }))
-  expect(since).toHaveTextContent('2026-12-14T12:00:00.000Z')
-
-  await user.click(screen.getByRole('button', { name: '7d' }))
-  expect(since).toHaveTextContent('2026-12-09T12:00:00.000Z')
 })
 
-test('boolean first_followup renders as first follow-up or later, not a raw boolean', () => {
-  const { container: trueContainer } = renderPanel({
+test('boolean first_followup true renders as first follow-up', () => {
+  const { container } = renderPanel({
     ...fixture,
     groups: [{ ...fixture.groups[0]!, first_followup: true }],
     details: [],
   })
-  const trueRow = groupArticle('muse', 'muse-2')
-  expect(trueRow).toHaveTextContent('First follow-up first follow-up')
-  expect(trueContainer.textContent).not.toMatch(/\btrue\b/)
-
+  const row = groupArticle('muse', 'muse-2')
+  expect(row).toHaveTextContent('First follow-up first follow-up')
+  expect(container.textContent).not.toMatch(/\btrue\b/)
   cleanup()
 
-  const { container: falseContainer } = renderPanel({
+  const { container: unknownContainer } = renderPanel({
     ...fixture,
-    groups: [{ ...fixture.groups[0]!, first_followup: false }],
+    groups: [{ ...fixture.groups[0]!, first_followup: null }],
     details: [],
   })
-  const falseRow = groupArticle('muse', 'muse-2')
-  expect(falseRow).toHaveTextContent('First follow-up later')
-  expect(falseContainer.textContent).not.toMatch(/\bfalse\b/)
+  expect(groupArticle('muse', 'muse-2')).toHaveTextContent(
+    'First follow-up unknown'
+  )
+  expect(unknownContainer.textContent).not.toMatch(/\bnull\b/)
 })
 
 test('review selects auto_review and phase filters the visible rows', async () => {
@@ -265,22 +270,23 @@ test('review selects auto_review and phase filters the visible rows', async () =
   const reviewGroup: PromptCacheGroup = {
     ...fixture.groups[0]!,
     provider: 'reviewer',
-    native_provider: 'reviewer',
     model: 'review-model',
-    resolved_model: 'review-model',
-    client_model: 'review-model',
     alias: null,
-    route: 'review-route',
     workload: 'auto_review',
     phase: 'compaction',
+    history_kind: 'unknown',
+    route: {
+      direct: false,
+      aliased: true,
+      codex_via_grok: false,
+      free: false,
+      paid: null,
+    },
   }
   const mislabeled: PromptCacheGroup = {
     ...reviewGroup,
     provider: 'plain',
     model: 'plain-review',
-    native_provider: 'plain',
-    resolved_model: 'plain-review',
-    client_model: 'plain-review',
     workload: 'review',
   }
   renderPanel({
@@ -317,4 +323,17 @@ test('published report unavailable invents no cache numbers', () => {
   expect(screen.queryByText('no traffic')).toBeNull()
   expect(screen.queryByTestId('request-hit-rate')).toBeNull()
   expect(screen.queryByText('0.12')).toBeNull()
+})
+
+test('null predecessor renders the words no predecessor', async () => {
+  const user = userEvent.setup()
+  const detail: PromptCacheDetail = {
+    ...fixture.details[0]!,
+    predecessor_call_id: null,
+  }
+  renderPanel({ ...fixture, details: [detail] })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  expect(screen.getByRole('article', { name: 'Call att-9' })).toHaveTextContent(
+    'no predecessor'
+  )
 })

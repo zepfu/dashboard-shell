@@ -472,7 +472,7 @@ export function ComparisonPanel({
                   )}
                 </td>
 
-                {/* Cache % — request hit rate, not input-token reuse */}
+                {/* Cache % — input-token reuse from summed tokens, not request hit rate */}
                 <td
                   style={{
                     padding: '5px 6px',
@@ -534,7 +534,7 @@ export function ComparisonPanel({
           color: 'var(--fg-muted)',
         }}
       >
-        {`Δ vs prior ${periodLabel} · burn = avg daily spend · cache % is request hit rate (hits/measured), separate from input-token reuse (cached tokens/input tokens)`}
+        {`Δ vs prior ${periodLabel} · burn = avg daily spend · cache % is input-token reuse from summed tokens, separate from request hit rate (hits/measured)`}
       </div>
       <PromptCachePanel
         report={promptCacheReport}
