@@ -400,15 +400,13 @@ function sanitizeCoverage(source, gaps) {
       }
       preservedGaps.push({
         kind: stringOrNull(gap.kind),
-        call_id: stringOrNull(gap.call_id),
-        session_id: stringOrNull(gap.session_id),
       })
     }
   } else if (coverage.gaps != null) {
     pushGap(gaps, 'coverage_gap_rejected')
   }
   for (const gap of gaps) {
-    preservedGaps.push({ kind: gap, call_id: null, session_id: null })
+    preservedGaps.push({ kind: gap })
   }
   const ordinaryBaseline = sanitizeStringList(
     coverage.ordinary_baseline_workloads
@@ -423,8 +421,6 @@ function sanitizeCoverage(source, gaps) {
     ) {
       preservedGaps.push({
         kind: 'ordinary_baseline_rejected',
-        call_id: null,
-        session_id: null,
       })
     }
   }
