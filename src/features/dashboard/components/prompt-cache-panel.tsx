@@ -1797,7 +1797,7 @@ export function PromptCachePanel({
                 onChange={(event) => setProvider(event.target.value)}
                 style={FILTER_CONTROL_STYLE}
               >
-                <option value='all'>All providers</option>
+                <option value='all'>All</option>
                 {providerOptions.map((option) => (
                   <option key={option} value={option}>
                     {option}
@@ -1813,7 +1813,7 @@ export function PromptCachePanel({
                 onChange={(event) => setModel(event.target.value)}
                 style={FILTER_CONTROL_STYLE}
               >
-                <option value='all'>All models</option>
+                <option value='all'>All</option>
                 {modelOptions.map((option) => (
                   <option key={option} value={option}>
                     {option}
@@ -1829,7 +1829,7 @@ export function PromptCachePanel({
                 onChange={(event) => setAlias(event.target.value)}
                 style={FILTER_CONTROL_STYLE}
               >
-                <option value='all'>All aliases</option>
+                <option value='all'>All</option>
                 {aliasOptions.map((option) => (
                   <option key={option} value={option}>
                     {option}
@@ -1845,7 +1845,7 @@ export function PromptCachePanel({
                 onChange={(event) => setRouteFlag(event.target.value)}
                 style={FILTER_CONTROL_STYLE}
               >
-                <option value='all'>All route flags</option>
+                <option value='all'>All</option>
                 {ROUTE_FLAGS.map((flag) => (
                   <option key={flag} value={flag}>
                     {flag}
@@ -1870,7 +1870,7 @@ export function PromptCachePanel({
                 onChange={(event) => setPhase(event.target.value)}
                 style={FILTER_CONTROL_STYLE}
               >
-                <option value='all'>All phases</option>
+                <option value='all'>All</option>
                 {PHASES.map((option) => (
                   <option key={option} value={option}>
                     {option}
@@ -1888,7 +1888,7 @@ export function PromptCachePanel({
               >
                 <option value='true'>baseline</option>
                 <option value='false'>non-baseline</option>
-                <option value='all'>all</option>
+                <option value='all'>All</option>
               </select>
             </label>
             <label style={FILTER_LABEL_STYLE}>
@@ -1899,7 +1899,7 @@ export function PromptCachePanel({
                 onChange={(event) => setFirstFollowup(event.target.value)}
                 style={FILTER_CONTROL_STYLE}
               >
-                <option value='all'>All follow-ups</option>
+                <option value='all'>All</option>
                 <option value='first'>first follow-up</option>
                 <option value='later'>later</option>
                 <option value='unknown'>unknown</option>
@@ -1913,7 +1913,7 @@ export function PromptCachePanel({
                 onChange={(event) => setHistoryKind(event.target.value)}
                 style={FILTER_CONTROL_STYLE}
               >
-                <option value='all'>All history kinds</option>
+                <option value='all'>All</option>
                 {HISTORY_KINDS.map((option) => (
                   <option key={option} value={option}>
                     {option}
