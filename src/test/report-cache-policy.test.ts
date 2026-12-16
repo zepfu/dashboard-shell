@@ -106,13 +106,19 @@ describe('report cache policy', () => {
 
   test('default cache key and prewarm lock shapes match production defaults', () => {
     const params = new URLSearchParams({ from: '2026-06-01', to: '2026-06-06' })
-    const identity = buildReportCacheIdentity('usage-v2', params)
-    expect(identity.cacheKey).toMatch(
+    const live = buildReportCacheIdentity('usage-v3', params)
+    const historical = buildReportCacheIdentity('usage-v2', params)
+    expect(live.cacheKey).toMatch(
+      /^dashboard-shell:reports:v14:usage-v3:[a-f0-9]{64}$/
+    )
+    expect(live.lockKey).toMatch(
+      /^dashboard-shell:reports:v14:usage-v3:[a-f0-9]{64}:lock$/
+    )
+    expect(historical.cacheKey).toMatch(
       /^dashboard-shell:reports:v14:usage-v2:[a-f0-9]{64}$/
     )
-    expect(identity.lockKey).toMatch(
-      /^dashboard-shell:reports:v14:usage-v2:[a-f0-9]{64}:lock$/
-    )
+    expect(live.cacheKey).not.toBe(historical.cacheKey)
+    expect(isUsageReportCacheScope('usage-v2')).toBe(true)
     expect(buildReportCachePrewarmLockKey()).toBe(
       'dashboard-shell:reports:v14:prewarm:lock'
     )

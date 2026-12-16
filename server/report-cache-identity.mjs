@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 const CACHE_IDENTITY_EXCLUDED_KEYS = new Set(['cache_bust'])
 
 const USAGE_REPORT_CACHE_SCOPES = new Set([
+  // Historical usage-report writer. Later usage-vN scopes match below.
   'usage-v2',
   'usage-token-trend-summary-v6',
   'usage-tool-activity',
