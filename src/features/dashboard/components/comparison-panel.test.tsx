@@ -425,12 +425,13 @@ test('test_comparison_panel_falls_back_to_dash_when_no_prior_stats', () => {
       modelRows={MODEL_ROWS}
     />
   )
-  // All four Δ columns render '—' when priorStats absent; also Cache % when avgCachePct=0
+  // All four Δ columns render '—' when priorStats absent.
+  // A measured cache percent of 0 renders 0.0%, not an em dash.
   const allTds = Array.from(container.querySelectorAll('tbody td'))
   const dashCount = allTds.filter((td) => td.textContent === '—').length
-  // 4 delta columns × 2 providers = 8 dashes, plus 2 Cache % dashes (avgCachePct=0
-  // renders '—' per component logic) → 10 total
-  expect(dashCount).toBe(10)
+  // 4 delta columns × 2 providers = 8 dashes. Cache % is 0.0%.
+  expect(dashCount).toBe(8)
+  expect(screen.getAllByText('0.0%')).toHaveLength(2)
 
   // Per-cell localization: count dashes per row independently to verify
   // each provider row has the correct fallback count (not a global table sum).
@@ -440,8 +441,8 @@ test('test_comparison_panel_falls_back_to_dash_when_no_prior_stats', () => {
   for (const row of rows) {
     const cells = Array.from(row.querySelectorAll('td'))
     const rowDashCount = cells.filter((td) => td.textContent === '—').length
-    // Each provider row: 4 delta dashes + 1 cache dash = 5
-    expect(rowDashCount).toBe(5)
+    // Each provider row: 4 delta dashes. Cache % is 0.0%.
+    expect(rowDashCount).toBe(4)
   }
 })
 
@@ -477,22 +478,23 @@ test('test_comparison_panel_falls_back_to_dash_for_missing_provider_in_prior', (
   expect(anthropicRow).toBeDefined()
   expect(openaiRow).toBeDefined()
 
-  // anthropic: Δ Err prior=0 → computeDeltaPct(0,0)=null → '—', plus 1 cache dash = 2
+  // anthropic: Δ Err prior=0 → computeDeltaPct(0,0)=null → '—'. Cache % is 0.0%.
   const anthropicDashes = Array.from(
     anthropicRow!.querySelectorAll('td')
   ).filter((td) => td.textContent === '—').length
-  expect(anthropicDashes).toBe(2)
+  expect(anthropicDashes).toBe(1)
 
-  // openai: 4 delta dashes + 1 cache dash (avgCachePct=0) = 5
+  // openai: 4 delta dashes. Cache % is 0.0%, not an em dash.
   const openaiDashes = Array.from(openaiRow!.querySelectorAll('td')).filter(
     (td) => td.textContent === '—'
   ).length
-  expect(openaiDashes).toBe(5)
+  expect(openaiDashes).toBe(4)
 
-  // Total dashes across the whole table = 2 + 5 = 7
+  // Total dashes across the whole table = 1 + 4 = 5
   const allTds = Array.from(partialContainer.querySelectorAll('tbody td'))
   const totalDashCount = allTds.filter((td) => td.textContent === '—').length
-  expect(totalDashCount).toBe(7)
+  expect(totalDashCount).toBe(5)
+  expect(screen.getAllByText('0.0%').length).toBeGreaterThan(0)
 })
 
 // ---------------------------------------------------------------------------

@@ -176,37 +176,72 @@ test('a measured zero hit rate displays 0 and is not no traffic', () => {
   expect(muse).toHaveTextContent('small sample')
 })
 
-test('selecting the ordinary group shows its miss drill-down and hides secrets', async () => {
+test('same route flags and different attempt classes do not share call ids', async () => {
   const user = userEvent.setup()
-  const other: PromptCacheDetail = {
-    call_id: 'att-other',
-    predecessor_call_id: null,
-    session_id: 'sess-other',
-    gap_seconds: 9,
-    outcome: 'miss',
-    miss_reason: 'other session gap',
-    settings_changed: ['instructions'],
-    evidence_limits: [],
-    current: {
-      input_tokens: 1,
-      cached_tokens: 0,
-      write_tokens: 0,
-      uncached_input_tokens: 1,
-    },
-    predecessor: null,
-    timing: { start_time: '2026-12-16T02:00:00.000Z' },
-    route: {
-      direct: false,
-      aliased: false,
-      codex_via_grok: true,
-      free: false,
-      paid: null,
-    },
+  const primary: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    attempt_class: 'primary',
+  }
+  const retry: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    attempt_class: 'retry',
+  }
+  const primaryDetail: PromptCacheDetail = {
+    ...fixture.details[0]!,
+    provider: 'muse',
+    model: 'muse-2',
+    attempt_class: 'primary',
+    prompt: 'INJECTED_PROMPT_TEXT',
+    api_key: 'sk-INJECTED_KEY',
+    messages: [{ role: 'user', content: 'INJECTED_MESSAGE_TEXT' }],
+  }
+  const retryDetail: PromptCacheDetail = {
+    ...fixture.details[0]!,
+    call_id: 'call-retry',
+    predecessor_call_id: 'pred-retry',
+    session_id: 'sess-retry',
+    provider: 'muse',
+    model: 'muse-2',
+    attempt_class: 'retry',
     prompt: 'OTHER_SESSION_PROMPT',
     api_key: 'sk-OTHER_KEY',
   }
   renderPanel({
     ...fixture,
+    groups: [primary, retry],
+    details: [primaryDetail, retryDetail],
+  })
+
+  const cards = screen.getAllByRole('article', { name: 'muse muse-2' })
+  expect(cards).toHaveLength(2)
+  const primaryCard = cards.find((card) =>
+    card.textContent?.includes('Attempt class primary')
+  )
+  expect(primaryCard).toBeTruthy()
+  await user.click(
+    within(primaryCard as HTMLElement).getByRole('button', {
+      name: 'Select muse muse-2',
+    })
+  )
+
+  const detail = screen.getByRole('article', { name: 'Call att-9' })
+  expect(detail).toHaveTextContent('att-8')
+  expect(detail).toHaveTextContent('att-9')
+  expect(screen.queryByRole('article', { name: 'Call call-retry' })).toBeNull()
+  expect(document.body.textContent).not.toContain('pred-retry')
+  expect(document.body.textContent).not.toContain('sess-retry')
+  expect(document.body.textContent).not.toContain('INJECTED_PROMPT_TEXT')
+  expect(document.body.textContent).not.toContain('INJECTED_MESSAGE_TEXT')
+  expect(document.body.textContent).not.toContain('sk-INJECTED_KEY')
+  expect(document.body.textContent).not.toContain('OTHER_SESSION_PROMPT')
+  expect(document.body.textContent).not.toContain('sk-OTHER_KEY')
+})
+
+test('a single-group report shows att-8 and att-9', async () => {
+  const user = userEvent.setup()
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
     details: [
       {
         ...fixture.details[0]!,
@@ -214,11 +249,8 @@ test('selecting the ordinary group shows its miss drill-down and hides secrets',
         api_key: 'sk-INJECTED_KEY',
         messages: [{ role: 'user', content: 'INJECTED_MESSAGE_TEXT' }],
       },
-      other,
     ],
   })
-
-  expect(screen.queryByRole('article', { name: 'Call att-9' })).toBeNull()
 
   await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
 
@@ -230,21 +262,23 @@ test('selecting the ordinary group shows its miss drill-down and hides secrets',
   expect(detail).toHaveTextContent('sess-1')
   expect(detail).toHaveTextContent('2026-12-16T01:00:00.000Z')
   expect(detail).toHaveTextContent('no_raw_content')
-  expect(screen.queryByRole('article', { name: 'Call att-other' })).toBeNull()
+  expect(detail).toHaveTextContent('divergence not recorded')
+  expect(screen.getByRole('link', { name: /sess-1/ })).toHaveAccessibleName(
+    /att-9/
+  )
   expect(document.body.textContent).not.toContain('INJECTED_PROMPT_TEXT')
   expect(document.body.textContent).not.toContain('INJECTED_MESSAGE_TEXT')
   expect(document.body.textContent).not.toContain('sk-INJECTED_KEY')
-  expect(document.body.textContent).not.toContain('OTHER_SESSION_PROMPT')
-  expect(document.body.textContent).not.toContain('sk-OTHER_KEY')
+})
 
-  await user.click(screen.getByRole('checkbox', { name: 'subagent' }))
-  await user.click(screen.getByRole('button', { name: 'Select xai grok-3' }))
-
-  const otherDetail = screen.getByRole('article', { name: 'Call att-other' })
-  expect(otherDetail).toHaveTextContent('no predecessor')
-  expect(otherDetail).toHaveTextContent('sess-other')
+test('an unscoped detail in a multi-group report does not reveal call ids', async () => {
+  const user = userEvent.setup()
+  renderPanel()
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  expect(screen.getByText('detail scope is not unique')).toBeTruthy()
   expect(screen.queryByRole('article', { name: 'Call att-9' })).toBeNull()
-  expect(document.body.textContent).not.toContain('OTHER_SESSION_PROMPT')
+  expect(document.body.textContent).not.toContain('att-8')
+  expect(document.body.textContent).not.toContain('att-9')
 })
 
 test('switching the window from 24h to 1h changes the visible since', async () => {
@@ -413,13 +447,60 @@ test('undefined report loads the published prompt-cache report', async () => {
   })
 })
 
+test('changing the environment changes the prompt-cache fetch URL', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation(() =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          schema_version: 1,
+          groups: [
+            {
+              ...fixture.groups[0],
+              provider: 'live',
+              model: 'live-model',
+              workload: 'ordinary',
+            },
+          ],
+          details: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  )
+
+  render(<PromptCachePanel now={NOW} />)
+  expect(
+    await screen.findByRole('article', { name: 'live live-model' })
+  ).toBeTruthy()
+  const urls = () => fetchMock.mock.calls.map((call) => String(call[0]))
+  expect(urls().some((url) => url.includes('environment=litellm-alpha'))).toBe(
+    true
+  )
+  expect(urls().some((url) => url.includes('details=true'))).toBe(true)
+
+  const environment = screen.getByRole('textbox', { name: 'Environment' })
+  await user.clear(environment)
+  await user.type(environment, 'litellm-beta')
+  await waitFor(() => {
+    expect(urls().some((url) => url.includes('environment=litellm-beta'))).toBe(
+      true
+    )
+  })
+})
+
 test('null predecessor renders the words no predecessor', async () => {
   const user = userEvent.setup()
   const detail: PromptCacheDetail = {
     ...fixture.details[0]!,
     predecessor_call_id: null,
   }
-  renderPanel({ ...fixture, details: [detail] })
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [detail],
+  })
   await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
   expect(screen.getByRole('article', { name: 'Call att-9' })).toHaveTextContent(
     'no predecessor'
