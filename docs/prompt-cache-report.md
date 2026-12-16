@@ -91,19 +91,25 @@ is true, the miss list is limited. That empty miss list does not say the
 window has no traffic. When `group_ref` is absent and the returned
 identity is not unique, the panel says the detail scope is not unique.
 
-Session diagnostics uses `YYYY-MM-DD` UTC calendar dates, the panel
-environment, and one session id. An ISO instant is not a valid date. A
-session id that is null, not a string, empty, or contains a comma is not
-requested, and the panel says diagnostics are unavailable. A null session
-is not requested and renders as session not recorded. A successful
-response shows the row count and, for each returned row, only the
-provider, model, `start_time` or `created_at`, and short diagnostic flag
-names, plus whether the detail `call_id` equals that row's
-`litellm_call_id`. It links to the same session-diagnostics URL with
-`from`, `to`, `environment`, and that one `session_id`. It does not
-render prompts, messages, API keys, `client_ip`, body hashes, oauth
-fields, or raw objects. If the call id is not in the returned rows, the
-panel says the call was not in the scoped sample.
+Session diagnostics uses `YYYY-MM-DD` America/New_York covering dates
+with an exclusive `to`, the panel environment, and one session id.
+`from` is the New York calendar date of the window start. `to` is the
+New York calendar date of the window end when that instant is New York
+midnight, and otherwise the next calendar date. An ISO instant is not a
+valid date. A session id that is null, not a string, empty, changes when
+trimmed, contains a comma or other whitespace, contains `%`, or changes
+under `decodeURIComponent` is not requested, and the panel says
+diagnostics are unavailable. A null session is not requested and renders
+as session not recorded. A successful response counts and shows only
+rows whose `session_id` and `environment` equal the request. For each of
+those rows it shows only the provider, model, `start_time` or
+`created_at`, and short diagnostic flag names, plus whether the detail
+`call_id` equals that row's `litellm_call_id`. It links to the same
+session-diagnostics URL with `from`, `to`, `environment`, and that one
+`session_id`. It does not render prompts, messages, API keys,
+`client_ip`, body hashes, oauth fields, or raw objects. If the call id
+is not in the returned rows, the panel says the call was not in the
+scoped sample.
 
 ## Install
 

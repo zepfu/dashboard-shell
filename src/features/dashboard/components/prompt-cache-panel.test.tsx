@@ -765,7 +765,18 @@ test('opening a session fetches diagnostics without rendering secrets', async ()
     return Promise.resolve(
       new Response(
         JSON.stringify({
-          sessionDiagnostics: [{ id: 'row-1' }, { id: 'row-2' }],
+          sessionDiagnostics: [
+            {
+              id: 'row-1',
+              session_id: 'sess-1',
+              environment: 'litellm-alpha',
+            },
+            {
+              id: 'row-2',
+              session_id: 'sess-1',
+              environment: 'litellm-alpha',
+            },
+          ],
           prompt: 'SECRET_PROMPT',
           api_key: 'sk-SECRET',
           messages: [{ content: 'SECRET_MESSAGE' }],
@@ -788,7 +799,7 @@ test('opening a session fetches diagnostics without rendering secrets', async ()
   const parsed = new URL(diagnosticUrl ?? '', 'http://localhost')
   expect(parsed.searchParams.get('session_id')).toBe('sess-1')
   expect(parsed.searchParams.get('from')).toBe('2026-12-15')
-  expect(parsed.searchParams.get('to')).toBe('2026-12-16')
+  expect(parsed.searchParams.get('to')).toBe('2026-12-17')
   expect(parsed.searchParams.get('environment')).toBe('litellm-alpha')
   expect(document.body.textContent).not.toContain('SECRET_PROMPT')
   expect(document.body.textContent).not.toContain('SECRET_MESSAGE')
@@ -1134,26 +1145,36 @@ test('merged workloads render each workload completeness', async () => {
   expect(validation).toHaveTextContent('Completeness gapped')
 })
 
-test('session diagnostics sends UTC dates and the environment control', async () => {
+test('session diagnostics sends New York covering dates', async () => {
   expectNoFetch = false
   const user = userEvent.setup()
-  const instant = '2026-12-16T17:00:00.000Z'
   fetchMock.mockImplementation((input: RequestInfo | URL) => {
     const url = String(input)
     if (!url.includes('/api/shell/reports/usage/session-diagnostics')) {
       throw new Error(`unexpected fetch ${url}`)
     }
     return Promise.resolve(
-      new Response(JSON.stringify({ sessionDiagnostics: [{ id: 'row-1' }] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
+      new Response(
+        JSON.stringify({
+          sessionDiagnostics: [
+            {
+              id: 'row-1',
+              session_id: 'sess-1',
+              environment: 'litellm-beta',
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      )
     )
   })
   renderPanel({
     ...fixture,
-    since: instant,
-    until: instant,
+    since: '2026-12-16T11:00:00.000Z',
+    until: '2026-12-16T12:00:00.000Z',
     groups: [fixture.groups[0]!],
     details: [fixture.details[0]!],
   })
@@ -1168,8 +1189,10 @@ test('session diagnostics sends UTC dates and the environment control', async ()
     .find((url) => url.includes('session-diagnostics'))
   const parsed = new URL(diagnosticUrl ?? '', 'http://localhost')
   expect(parsed.searchParams.get('from')).toBe('2026-12-16')
-  expect(parsed.searchParams.get('to')).toBe('2026-12-16')
+  expect(parsed.searchParams.get('to')).toBe('2026-12-17')
   expect(parsed.searchParams.get('environment')).toBe('litellm-beta')
+  expect(parsed.searchParams.get('from')).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  expect(parsed.searchParams.get('to')).toMatch(/^\d{4}-\d{2}-\d{2}$/)
 })
 
 test('null provider, model, and endpoint filters are omitted', async () => {
@@ -1326,6 +1349,8 @@ test('session diagnostics shows safe fields and a scoped link', async () => {
           grok_oauth: { token: 'oauth-secret' },
           sessionDiagnostics: [
             {
+              session_id: 'sess-1',
+              environment: 'litellm-alpha',
               provider: 'diag-provider',
               model: 'diag-model',
               start_time: '2026-12-16T01:00:00.000Z',
@@ -1371,6 +1396,235 @@ test('session diagnostics shows safe fields and a scoped link', async () => {
   expect(document.body.textContent).not.toContain('oauth-secret')
   expect(document.body.textContent).not.toContain('body-hash-secret')
   expect(document.body.textContent).not.toContain('do not render this prompt')
+})
+
+test('a 48h window covers the last New York day', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (!url.includes('/api/shell/reports/usage/session-diagnostics')) {
+      throw new Error(`unexpected fetch ${url}`)
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          sessionDiagnostics: [
+            { session_id: 'sess-1', environment: 'litellm-alpha' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  })
+  renderPanel({
+    ...fixture,
+    since: '2026-12-14T12:00:00.000Z',
+    until: '2026-12-16T12:00:00.000Z',
+    groups: [fixture.groups[0]!],
+    details: [fixture.details[0]!],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  await user.click(screen.getByRole('button', { name: /sess-1/ }))
+  expect(await screen.findByText('Session sess-1 diagnostics 1')).toBeTruthy()
+  const diagnosticUrl = fetchMock.mock.calls
+    .map((call) => String(call[0]))
+    .find((url) => url.includes('session-diagnostics'))
+  const parsed = new URL(diagnosticUrl ?? '', 'http://localhost')
+  expect(parsed.searchParams.get('from')).toBe('2026-12-14')
+  expect(parsed.searchParams.get('to')).toBe('2026-12-17')
+})
+
+test('New York midnight is an exclusive session diagnostic date', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (!url.includes('/api/shell/reports/usage/session-diagnostics')) {
+      throw new Error(`unexpected fetch ${url}`)
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          sessionDiagnostics: [
+            { session_id: 'sess-1', environment: 'litellm-alpha' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  })
+  renderPanel({
+    ...fixture,
+    since: '2026-12-16T12:00:00.000Z',
+    until: '2026-12-17T05:00:00.000Z',
+    groups: [fixture.groups[0]!],
+    details: [fixture.details[0]!],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  await user.click(screen.getByRole('button', { name: /sess-1/ }))
+  expect(await screen.findByText('Session sess-1 diagnostics 1')).toBeTruthy()
+  const diagnosticUrl = fetchMock.mock.calls
+    .map((call) => String(call[0]))
+    .find((url) => url.includes('session-diagnostics'))
+  const parsed = new URL(diagnosticUrl ?? '', 'http://localhost')
+  expect(parsed.searchParams.get('from')).toBe('2026-12-16')
+  expect(parsed.searchParams.get('to')).toBe('2026-12-17')
+  expect(parsed.searchParams.get('to')).not.toBe('2026-12-18')
+})
+
+test('session diagnostics keeps only the requested session and environment', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (!url.includes('/api/shell/reports/usage/session-diagnostics')) {
+      throw new Error(`unexpected fetch ${url}`)
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          count: 2,
+          sessionDiagnostics: [
+            {
+              session_id: 'sess-1',
+              environment: 'litellm-alpha',
+              provider: 'kept-provider',
+              model: 'kept-model',
+              litellm_call_id: 'other-call',
+            },
+            {
+              session_id: 'sess-other',
+              environment: 'litellm-other',
+              provider: 'other-provider',
+              model: 'other-model',
+              litellm_call_id: 'att-9',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  })
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [fixture.details[0]!],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  await user.click(screen.getByRole('button', { name: /sess-1/ }))
+  expect(await screen.findByText('Session sess-1 diagnostics 1')).toBeTruthy()
+  expect(screen.getByText(/kept-provider/)).toBeTruthy()
+  expect(screen.getByText(/kept-model/)).toBeTruthy()
+  expect(screen.queryByText(/other-provider/)).toBeNull()
+  expect(screen.queryByText(/other-model/)).toBeNull()
+  expect(screen.getByText('the call was not in the scoped sample')).toBeTruthy()
+  expect(document.body.textContent).not.toContain('sess-other')
+  const link = screen.getByRole('link', { name: 'Session diagnostics' })
+  const href = link.getAttribute('href') ?? ''
+  const params = new URL(href, 'http://localhost').searchParams
+  expect(href).not.toContain('sess-other')
+  expect(params.get('session_id')).toBe('sess-1')
+  expect(params.get('environment')).toBe('litellm-alpha')
+  expect([...params.keys()].sort()).toEqual([
+    'environment',
+    'from',
+    'session_id',
+    'to',
+  ])
+})
+
+test('a leading-space session id does not fetch diagnostics', async () => {
+  const user = userEvent.setup()
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [{ ...fixture.details[0]!, session_id: ' sess-1' }],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  await user.click(screen.getByRole('button', { name: /sess-1/ }))
+  expect(await screen.findByText('diagnostics unavailable')).toBeTruthy()
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
+test('a percent-encoded comma session id does not fetch diagnostics', async () => {
+  const user = userEvent.setup()
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [{ ...fixture.details[0]!, session_id: 'sess%2C1' }],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  await user.click(screen.getByRole('button', { name: /sess%2C1/ }))
+  expect(await screen.findByText('diagnostics unavailable')).toBeTruthy()
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
+test('clearing the environment keeps filters and does not fetch empty', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation(() =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          schema_version: 1,
+          groups: [
+            {
+              ...fixture.groups[0],
+              provider: 'live',
+              model: 'live-model',
+              workload: 'ordinary',
+            },
+          ],
+          details: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  )
+  render(<PromptCachePanel now={NOW} />)
+  expect(
+    await screen.findByRole('article', { name: 'live live-model' })
+  ).toBeTruthy()
+  const environmentParam = (url: string) =>
+    new URL(url, 'http://localhost').searchParams.get('environment')
+  const urls = () => fetchMock.mock.calls.map((call) => String(call[0]))
+  expect(urls().some((url) => environmentParam(url) === 'litellm-alpha')).toBe(
+    true
+  )
+  const environment = screen.getByRole('textbox', { name: 'Environment' })
+  await user.clear(environment)
+  expect(environment).toHaveValue('')
+  expect(screen.getByRole('checkbox', { name: 'ordinary' })).toBeTruthy()
+  expect(screen.getByRole('checkbox', { name: 'validation' })).toBeTruthy()
+  expect(urls().some((url) => environmentParam(url) === '')).toBe(false)
+  const callsAtClear = fetchMock.mock.calls.length
+  await user.type(environment, 'litellm-alpha')
+  await waitFor(() => {
+    expect(
+      urls()
+        .slice(callsAtClear)
+        .some((url) => environmentParam(url) === 'litellm-alpha')
+    ).toBe(true)
+  })
+  expect(urls().some((url) => environmentParam(url) === '')).toBe(false)
+})
+
+test('a recoverable report error keeps the environment control', async () => {
+  expectNoFetch = false
+  fetchMock.mockImplementation(() =>
+    Promise.resolve(
+      new Response(JSON.stringify({ error: 'invalid_filter' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    )
+  )
+  render(<PromptCachePanel now={NOW} />)
+  expect(await screen.findByText('Report error invalid_filter')).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: 'Environment' })).toBeTruthy()
+  expect(screen.getByRole('checkbox', { name: 'ordinary' })).toBeTruthy()
+  expect(screen.getByRole('group', { name: 'Window' })).toBeTruthy()
 })
 
 test('a comma session id does not fetch diagnostics', async () => {
