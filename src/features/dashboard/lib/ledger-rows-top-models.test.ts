@@ -3,6 +3,8 @@
  *
  * Moved from phosphor-dashboard.test.tsx (fork-review E1).
  */
+import { createElement } from 'react'
+import { render } from '@testing-library/react'
 import { describe, test, expect } from 'vitest'
 import type {
   UsageReportProviderLatencyHealthRow,
@@ -10,6 +12,8 @@ import type {
   UsageReportRow,
 } from '../api/usage-report'
 import { buildCurrentStats } from '../components/comparison-panel.helpers'
+import type { ModelRow } from '../components/master-ledger-aggregation'
+import { MasterLedgerTable } from '../components/master-ledger-table'
 import { cachePctFromTokens } from './ledger-math'
 import { buildModelRows, buildTopModels, deriveProviders } from './ledger-rows'
 
@@ -122,8 +126,10 @@ describe('ledger cache reuse uses measured reads only', () => {
     expect(row?.cache_toks).toBe(25)
     expect(row?.cache_pct).toBe(25)
     expect(row?.cache_pct).not.toBe(100)
+    expect(row?.cache_writes).toBe(75)
     expect(row?.repositoryChildren[0]?.cache_toks).toBe(25)
     expect(row?.repositoryChildren[0]?.cache_pct).toBe(25)
+    expect(row?.repositoryChildren[0]?.cache_writes).toBe(75)
   })
 
   test('a missing read stays unknown instead of becoming zero', () => {
@@ -148,8 +154,10 @@ describe('ledger cache reuse uses measured reads only', () => {
     )
     expect(row?.cache_toks).toBeUndefined()
     expect(row?.cache_pct).toBeUndefined()
+    expect(row?.cache_writes).toBe(100)
     expect(row?.repositoryChildren[0]?.cache_toks).toBeUndefined()
     expect(row?.repositoryChildren[0]?.cache_pct).toBeUndefined()
+    expect(row?.repositoryChildren[0]?.cache_writes).toBe(100)
   })
 
   test('an explicit zero read over positive input is zero', () => {
@@ -167,6 +175,8 @@ describe('ledger cache reuse uses measured reads only', () => {
     )
     expect(row?.cache_toks).toBe(0)
     expect(row?.cache_pct).toBe(0)
+    expect(row?.cache_writes).toBe(40)
+    expect(row?.repositoryChildren[0]?.cache_writes).toBe(40)
     expect(cachePctFromTokens(0, 80)).toBe(0)
     expect(cachePctFromTokens(0, 0)).toBeUndefined()
     expect(cachePctFromTokens(0, null)).toBeUndefined()
@@ -197,6 +207,8 @@ describe('ledger cache reuse uses measured reads only', () => {
     expect(row?.repositoryChildren[0]?.cache_pct).toBeUndefined()
     expect(row?.repositoryChildren[0]?.cache_toks).toBeUndefined()
     expect(row?.tokens_in).toBe(100)
+    expect(row?.cache_writes).toBe(0)
+    expect(row?.repositoryChildren[0]?.cache_writes).toBe(0)
     const stats = buildCurrentStats(
       ['anthropic'],
       row === undefined ? [] : [row],
@@ -206,6 +218,146 @@ describe('ledger cache reuse uses measured reads only', () => {
       stats.find((stat) => stat.provider === 'anthropic')?.avgCachePct
     ).toBe(null)
   })
+
+  test('an explicit zero write stays zero and is not added into reads', () => {
+    const [row] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          token_in: 80,
+          token_cache_input: 10,
+          token_cache_creation: 0,
+        }),
+      ],
+      []
+    )
+    expect(row?.cache_writes).toBe(0)
+    expect(row?.cache_writes).not.toBeNull()
+    expect(row?.cache_toks).toBe(10)
+    expect(row?.cache_pct).toBe(cachePctFromTokens(10, 80))
+    expect(row?.repositoryChildren[0]?.cache_writes).toBe(0)
+    expect(row?.repositoryChildren[0]?.cache_toks).toBe(10)
+  })
+
+  test('a fully missing write stays null and is not zero', () => {
+    const [row] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          token_in: 80,
+          token_cache_input: 10,
+          token_cache_creation: null,
+        }),
+      ],
+      []
+    )
+    expect(row?.cache_writes).toBeNull()
+    expect(row?.cache_writes).not.toBe(0)
+    expect(row?.cache_toks).toBe(10)
+    expect(row?.repositoryChildren[0]?.cache_writes).toBeNull()
+
+    const [nonFinite] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          token_in: 10,
+          token_cache_input: 1,
+          token_cache_creation: Number.NaN,
+        }),
+      ],
+      []
+    )
+    expect(nonFinite?.cache_writes).toBeNull()
+    expect(nonFinite?.cache_writes).not.toBe(0)
+    expect(nonFinite?.cache_toks).toBe(1)
+
+    const [negative] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          token_in: 10,
+          token_cache_input: 1,
+          token_cache_creation: -3,
+        }),
+      ],
+      []
+    )
+    expect(negative?.cache_writes).toBeNull()
+    expect(negative?.cache_toks).toBe(1)
+  })
+
+  test('one missing write makes the accumulated write total unknown', () => {
+    const [row] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          repository: 'repo-a',
+          token_in: 10,
+          token_cache_input: 1,
+          token_cache_creation: 5,
+        }),
+        cacheUsageRow({
+          repository: 'repo-b',
+          token_in: 10,
+          token_cache_input: 1,
+          token_cache_creation: null,
+        }),
+      ],
+      []
+    )
+    expect(row?.cache_writes).toBeNull()
+    expect(row?.cache_writes).not.toBe(0)
+    expect(row?.cache_writes).not.toBe(5)
+    expect(row?.cache_toks).toBe(2)
+    expect(row?.cache_pct).toBe(cachePctFromTokens(2, 20))
+    expect(row?.repositoryChildren?.map((child) => child.cache_writes)).toEqual(
+      expect.arrayContaining([5, null])
+    )
+  })
+})
+
+test('ledger cache writes render unknown as a dash and a measured zero as zero', () => {
+  function ledgerModel(cache_writes: number | null): ModelRow {
+    return {
+      model: 'claude',
+      provider: 'anthropic',
+      requests: 1,
+      p50_ms: 0,
+      p95_ms: 0,
+      cost_usd: 0,
+      tokens_in: 10,
+      cache_toks: 1,
+      cache_writes,
+    }
+  }
+
+  const unknown = render(
+    createElement(MasterLedgerTable, { rows: [ledgerModel(null)] })
+  )
+  const unknownCell = unknown.container.querySelector(
+    '[data-col-id="cache_writes"]'
+  )
+  expect(unknownCell?.textContent).toBe('—')
+  expect(unknownCell?.textContent).not.toBe('0')
+  expect(
+    unknown.container.querySelector('[data-col-id="cache_toks"]')?.textContent
+  ).toBe('1')
+  unknown.unmount()
+
+  const zero = render(
+    createElement(MasterLedgerTable, { rows: [ledgerModel(0)] })
+  )
+  expect(
+    zero.container.querySelector('[data-col-id="cache_writes"]')?.textContent
+  ).toBe('0')
+  expect(
+    zero.container.querySelector('[data-col-id="cache_toks"]')?.textContent
+  ).toBe('1')
 })
 
 describe('D1-495 — observed provider derivation', () => {

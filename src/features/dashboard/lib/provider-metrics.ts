@@ -7,11 +7,52 @@ import type {
   UsageReportRow,
   UsageReportSummary,
 } from '../api/usage-report'
-import type { ProviderMetrics } from '../components/provider-card'
+import type {
+  ProviderMetrics,
+  ProviderTokenCoverage,
+  TokenCoverage,
+} from '../components/provider-card'
 import { sumRequestsInLast90mFromNewestBucket } from './quota-bars/fields'
 import { computeFleetP95, providerAliases } from './usage-report-display'
 
 const PACKET_LOSS_RECENT_BUCKET_COUNT = 12
+
+/** A finite number, including 0, is measured. Null and non-finite are missing. */
+function measuredFinite(value: number | null | undefined): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  return value
+}
+
+/**
+ * Every measured contributor sums, including a sum of zeros. No measured
+ * contributor is missing. A mix keeps the measured sum and is partial.
+ */
+function sumTokenCoverage(values: readonly (number | null | undefined)[]): {
+  value: number | null
+  coverage: TokenCoverage
+} {
+  let sum = 0
+  let measured = 0
+  for (const value of values) {
+    const next = measuredFinite(value)
+    if (next === undefined) continue
+    sum += next
+    measured += 1
+  }
+  if (measured === 0) return { value: null, coverage: 'missing' }
+  if (measured < values.length) return { value: sum, coverage: 'partial' }
+  return { value: sum, coverage: 'complete' }
+}
+
+function summaryToken(
+  summary: UsageReportSummary | undefined,
+  value: number | null | undefined
+): { value: number | null; coverage: TokenCoverage } {
+  if (summary === undefined) return { value: null, coverage: 'missing' }
+  const measured = measuredFinite(value)
+  if (measured === undefined) return { value: null, coverage: 'missing' }
+  return { value: measured, coverage: 'complete' }
+}
 
 function passiveP95(row: UsageReportProviderLatencyHealthRow): number | null {
   return row.upstream_p95_ms ?? row.total_p95_ms
@@ -109,12 +150,10 @@ export function buildProviderMetrics(
   const capacity = providerHealthRows.reduce((s, r) => s + r.capacity_events, 0)
   const packet_loss_pct = weightedPacketLossRecent(providerHealthRows)
 
-  // Aggregate per-provider token / cost / cache / reasoning from usage rows
-  const tokens_in = providerUsageRows.reduce((s, r) => s + (r.token_in ?? 0), 0)
-  const tokens_out = providerUsageRows.reduce(
-    (s, r) => s + (r.token_out ?? 0),
-    0
-  )
+  // Aggregate per-provider token / cost / cache / reasoning from usage rows.
+  // Missing token fields stay missing or partial; they are not measured zeros.
+  const tokensIn = sumTokenCoverage(providerUsageRows.map((r) => r.token_in))
+  const tokensOut = sumTokenCoverage(providerUsageRows.map((r) => r.token_out))
   const persistedProviderCost = providerUsageRows.filter(
     (row) => row.usd_cost !== null && row.usd_cost !== undefined
   )
@@ -123,13 +162,11 @@ export function buildProviderMetrics(
     0
   )
   const traces = providerUsageRows.reduce((s, r) => s + (r.traces ?? 0), 0)
-  const cache_input = providerUsageRows.reduce(
-    (s, r) => s + (r.token_cache_input ?? 0),
-    0
+  const cacheInput = sumTokenCoverage(
+    providerUsageRows.map((r) => r.token_cache_input)
   )
-  const cache_creation = providerUsageRows.reduce(
-    (s, r) => s + (r.token_cache_creation ?? 0),
-    0
+  const cacheCreation = sumTokenCoverage(
+    providerUsageRows.map((r) => r.token_cache_creation)
   )
   // Wave 14-C: cache_miss_usd from cache_miss_usd_cost API field (dollar cost of misses).
   const cache_miss_usd = providerUsageRows.reduce(
@@ -144,15 +181,22 @@ export function buildProviderMetrics(
     (s, r) => s + (r.token_reasoning_estimated ?? 0),
     0
   )
+  const token_coverage: ProviderTokenCoverage = {
+    tokens_in: tokensIn.coverage,
+    tokens_out: tokensOut.coverage,
+    cache_input: cacheInput.coverage,
+    cache_creation: cacheCreation.coverage,
+  }
   return {
-    tokens_in,
-    tokens_out,
+    tokens_in: tokensIn.value,
+    tokens_out: tokensOut.value,
     cost_usd: persistedProviderCost.length > 0 ? cost_usd : null,
     requests,
     errors,
     p95_ms: p95,
-    cache_input,
-    cache_creation,
+    cache_input: cacheInput.value,
+    cache_creation: cacheCreation.value,
+    token_coverage,
     cache_miss_usd,
     reasoning_reported,
     reasoning_estimated,
@@ -207,27 +251,33 @@ export function buildAggregateMetrics(
   const packet_loss_pct = weightedPacketLossRecent(healthRows)
 
   // Wave 16-D: use summary (server-side full-dataset totals) to avoid the
-  // row-cap undercount. When summary is undefined (data still loading), return
-  // zeros for these fields.
-  const tokens_in = summary?.token_in ?? 0
-  const tokens_out = summary?.token_out ?? 0
+  // row-cap undercount. A null summary field is missing, not a measured zero.
+  // An undefined summary leaves the four token totals null.
+  const tokensIn = summaryToken(summary, summary?.token_in)
+  const tokensOut = summaryToken(summary, summary?.token_out)
   const cost_usd = summary?.usd_cost ?? null
   const traces = summary?.traces ?? 0
-  const cache_input = summary?.token_cache_input ?? 0
-  const cache_creation = summary?.token_cache_creation ?? 0
+  const cacheInput = summaryToken(summary, summary?.token_cache_input)
+  const cacheCreation = summaryToken(summary, summary?.token_cache_creation)
   // Wave 14-C: cache_miss_usd from summary's cache_miss_usd_cost field.
   const cache_miss_usd = summary?.cache_miss_usd_cost ?? 0
   const reasoning_reported = summary?.token_reasoning_reported ?? 0
   const reasoning_estimated = summary?.token_reasoning_estimated ?? 0
   return {
-    tokens_in,
-    tokens_out,
+    tokens_in: tokensIn.value,
+    tokens_out: tokensOut.value,
     cost_usd,
     requests,
     errors,
     p95_ms: p95,
-    cache_input,
-    cache_creation,
+    cache_input: cacheInput.value,
+    cache_creation: cacheCreation.value,
+    token_coverage: {
+      tokens_in: tokensIn.coverage,
+      tokens_out: tokensOut.coverage,
+      cache_input: cacheInput.coverage,
+      cache_creation: cacheCreation.coverage,
+    },
     cache_miss_usd,
     reasoning_reported,
     reasoning_estimated,

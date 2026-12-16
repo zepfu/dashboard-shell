@@ -4,6 +4,7 @@
 import { describe, expect, test } from 'vitest'
 import type {
   UsageReportProviderLatencyHealthRow,
+  UsageReportRow,
   UsageReportSummary,
 } from '../api/usage-report'
 import { padHealthCells } from './health-cells'
@@ -166,4 +167,194 @@ test('D1-498 aggregate metrics retain Anthropic health contributions', () => {
   expect(metrics.tokens_out).toBe(summary.token_out)
   expect(metrics.cost_usd).toBe(summary.usd_cost)
   expect(metrics.traces).toBe(summary.traces)
+  expect(metrics.cache_input).toBe(summary.token_cache_input)
+  expect(metrics.cache_creation).toBe(summary.token_cache_creation)
+  expect(metrics.token_coverage).toEqual({
+    tokens_in: 'complete',
+    tokens_out: 'complete',
+    cache_input: 'complete',
+    cache_creation: 'complete',
+  })
+})
+
+function usageRow(overrides: Partial<UsageReportRow> = {}): UsageReportRow {
+  return {
+    provider: 'openai',
+    model: 'gpt-a',
+    token_in: 0,
+    token_out: 0,
+    token_cache_input: 0,
+    token_cache_creation: 0,
+    traces: 1,
+    usd_cost: 0,
+    cache_miss_usd_cost: 0,
+    token_reasoning_reported: 0,
+    token_reasoning_estimated: 0,
+    ...overrides,
+  } as UsageReportRow
+}
+
+function summaryWith(
+  overrides: Partial<UsageReportSummary>
+): UsageReportSummary {
+  return {
+    traces: 1,
+    token_in: 0,
+    token_out: 0,
+    token_cache_input: 0,
+    token_cache_creation: 0,
+    token_reasoning_reported: 0,
+    token_reasoning_estimated: 0,
+    token_total: 0,
+    usd_cost: 0,
+    cache_miss_usd_cost: 0,
+    tool_calls: 0,
+    git_commit: 0,
+    git_push: 0,
+    period_start: '2026-05-20',
+    period_end: '2026-05-21',
+    latest_record_at: '2026-05-21T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+test('measured zero provider token totals stay zero', () => {
+  const metrics = buildProviderMetrics(
+    'openai',
+    [],
+    [usageRow(), usageRow({ model: 'gpt-b', token_in: -2 })]
+  )
+
+  expect(metrics.tokens_in).toBe(-2)
+  expect(metrics.tokens_out).toBe(0)
+  expect(metrics.cache_input).toBe(0)
+  expect(metrics.cache_creation).toBe(0)
+  expect(metrics.token_coverage).toEqual({
+    tokens_in: 'complete',
+    tokens_out: 'complete',
+    cache_input: 'complete',
+    cache_creation: 'complete',
+  })
+})
+
+test('fully missing provider token totals stay null and are not zero', () => {
+  const empty = buildProviderMetrics('openai', [], [])
+  expect(empty.tokens_in).toBeNull()
+  expect(empty.tokens_out).toBeNull()
+  expect(empty.cache_input).toBeNull()
+  expect(empty.cache_creation).toBeNull()
+  expect(empty.tokens_in).not.toBe(0)
+  expect(empty.cache_creation).not.toBe(0)
+  expect(empty.token_coverage).toEqual({
+    tokens_in: 'missing',
+    tokens_out: 'missing',
+    cache_input: 'missing',
+    cache_creation: 'missing',
+  })
+
+  const missing = buildProviderMetrics(
+    'openai',
+    [],
+    [
+      usageRow({
+        token_in: null,
+        token_out: null,
+        token_cache_input: null,
+        token_cache_creation: null,
+      }),
+      usageRow({
+        token_in: Number.NaN,
+        token_out: Number.POSITIVE_INFINITY,
+        token_cache_input: undefined,
+        token_cache_creation: null,
+      }),
+    ]
+  )
+  expect(missing.tokens_in).toBeNull()
+  expect(missing.tokens_out).toBeNull()
+  expect(missing.cache_input).toBeNull()
+  expect(missing.cache_creation).toBeNull()
+  expect(missing.tokens_in).not.toBe(0)
+  expect(missing.cache_creation).not.toBe(0)
+  expect(missing.token_coverage.tokens_in).toBe('missing')
+  expect(missing.token_coverage.cache_creation).toBe('missing')
+})
+
+test('mixed provider token totals keep the measured sum and stay partial', () => {
+  const metrics = buildProviderMetrics(
+    'openai',
+    [],
+    [
+      usageRow({
+        token_in: 0,
+        token_out: null,
+        token_cache_input: 4,
+        token_cache_creation: Number.NaN,
+      }),
+      usageRow({
+        token_in: null,
+        token_out: 3,
+        token_cache_input: null,
+        token_cache_creation: 2,
+      }),
+    ]
+  )
+
+  expect(metrics.tokens_in).toBe(0)
+  expect(metrics.tokens_out).toBe(3)
+  expect(metrics.cache_input).toBe(4)
+  expect(metrics.cache_creation).toBe(2)
+  expect(metrics.token_coverage).toEqual({
+    tokens_in: 'partial',
+    tokens_out: 'partial',
+    cache_input: 'partial',
+    cache_creation: 'partial',
+  })
+  expect(metrics.token_coverage.tokens_in).not.toBe('complete')
+  expect(metrics.token_coverage.cache_creation).not.toBe('complete')
+})
+
+test('aggregate summary token totals do not coerce missing values to zero', () => {
+  const absent = buildAggregateMetrics([], undefined)
+  expect(absent.tokens_in).toBeNull()
+  expect(absent.tokens_out).toBeNull()
+  expect(absent.cache_input).toBeNull()
+  expect(absent.cache_creation).toBeNull()
+  expect(absent.tokens_in).not.toBe(0)
+  expect(absent.cache_creation).not.toBe(0)
+  expect(absent.token_coverage).toEqual({
+    tokens_in: 'missing',
+    tokens_out: 'missing',
+    cache_input: 'missing',
+    cache_creation: 'missing',
+  })
+
+  const missing = buildAggregateMetrics(
+    [],
+    summaryWith({
+      token_in: null,
+      token_out: null,
+      token_cache_input: null,
+      token_cache_creation: Number.NaN,
+    })
+  )
+  expect(missing.tokens_in).toBeNull()
+  expect(missing.tokens_out).toBeNull()
+  expect(missing.cache_input).toBeNull()
+  expect(missing.cache_creation).toBeNull()
+  expect(missing.tokens_in).not.toBe(0)
+  expect(missing.cache_creation).not.toBe(0)
+  expect(missing.token_coverage.cache_creation).toBe('missing')
+
+  const zero = buildAggregateMetrics([], summaryWith({}))
+  expect(zero.tokens_in).toBe(0)
+  expect(zero.tokens_out).toBe(0)
+  expect(zero.cache_input).toBe(0)
+  expect(zero.cache_creation).toBe(0)
+  expect(zero.token_coverage).toEqual({
+    tokens_in: 'complete',
+    tokens_out: 'complete',
+    cache_input: 'complete',
+    cache_creation: 'complete',
+  })
 })

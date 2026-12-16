@@ -38,6 +38,13 @@ import type { AnomalyFlags } from './provider-card-types'
 // Minimal fixtures
 // ---------------------------------------------------------------------------
 
+const completeTokenCoverage = {
+  tokens_in: 'complete' as const,
+  tokens_out: 'complete' as const,
+  cache_input: 'complete' as const,
+  cache_creation: 'complete' as const,
+}
+
 const mockData = {
   tokens_in: 1000,
   tokens_out: 2000,
@@ -47,6 +54,7 @@ const mockData = {
   p95_ms: 1200,
   cache_input: 0,
   cache_creation: 0,
+  token_coverage: completeTokenCoverage,
   cache_miss_usd: 0,
   reasoning_reported: 100,
   reasoning_estimated: 90,
@@ -232,6 +240,86 @@ test('test_provider_card_renders_tokens_section', () => {
   expect(foundCount).toBeGreaterThanOrEqual(tokensRowLabels.length)
   expect(screen.queryByText('reasoning reported', { exact: true })).toBeNull()
   expect(screen.queryByText('reasoning estimated', { exact: true })).toBeNull()
+})
+
+function tokenMiniValue(container: HTMLElement, label: string): string {
+  const row = Array.from(container.querySelectorAll('.pc-mini-row')).find(
+    (element) => element.querySelector('.label')?.textContent === label
+  )
+  return row?.querySelector('.value')?.textContent ?? ''
+}
+
+test('test_provider_card_token_totals_distinguish_zero_missing_and_partial', () => {
+  const { container: zeroContainer } = render(
+    <ProviderCard
+      config={anthropicConfig}
+      data={{
+        ...mockData,
+        tokens_in: 0,
+        tokens_out: 0,
+        cache_input: 0,
+        cache_creation: 0,
+        token_coverage: completeTokenCoverage,
+      }}
+      healthCells={mockHealthCells}
+      quotas={mockQuotas}
+    />
+  )
+  expect(tokenMiniValue(zeroContainer, 'in')).toBe('0')
+  expect(tokenMiniValue(zeroContainer, 'out')).toBe('0')
+  expect(tokenMiniValue(zeroContainer, 'cache in')).toBe('0')
+  expect(tokenMiniValue(zeroContainer, 'cache creation')).toBe('0')
+
+  const { container: missingContainer } = render(
+    <ProviderCard
+      config={anthropicConfig}
+      data={{
+        ...mockData,
+        tokens_in: null,
+        tokens_out: null,
+        cache_input: null,
+        cache_creation: null,
+        token_coverage: {
+          tokens_in: 'missing',
+          tokens_out: 'missing',
+          cache_input: 'missing',
+          cache_creation: 'missing',
+        },
+      }}
+      healthCells={mockHealthCells}
+      quotas={mockQuotas}
+    />
+  )
+  expect(tokenMiniValue(missingContainer, 'in')).toBe('—')
+  expect(tokenMiniValue(missingContainer, 'in')).not.toBe('0')
+  expect(tokenMiniValue(missingContainer, 'cache creation')).toBe('—')
+  expect(tokenMiniValue(missingContainer, 'cache creation')).not.toBe('0')
+
+  const { container: partialContainer } = render(
+    <ProviderCard
+      config={anthropicConfig}
+      data={{
+        ...mockData,
+        tokens_in: 0,
+        tokens_out: 12,
+        cache_input: 4,
+        cache_creation: 2,
+        token_coverage: {
+          tokens_in: 'partial',
+          tokens_out: 'partial',
+          cache_input: 'partial',
+          cache_creation: 'partial',
+        },
+      }}
+      healthCells={mockHealthCells}
+      quotas={mockQuotas}
+    />
+  )
+  expect(tokenMiniValue(partialContainer, 'in')).toBe('0 partial')
+  expect(tokenMiniValue(partialContainer, 'in')).not.toBe('0')
+  expect(tokenMiniValue(partialContainer, 'out')).toBe('12 partial')
+  expect(tokenMiniValue(partialContainer, 'cache in')).toBe('4 partial')
+  expect(tokenMiniValue(partialContainer, 'cache creation')).toBe('2 partial')
 })
 
 test('test_provider_card_tokens_section_reasoning_combines_estimated_with_hover_breakdown', () => {

@@ -24,10 +24,12 @@ export type {
   AnomalyFlags,
   ProviderCardConfig,
   ProviderMetrics,
+  ProviderTokenCoverage,
   QuotaBarGroup,
   QuotaLane,
   QuotaRowConfig,
   QuotaTipModel,
+  TokenCoverage,
   TopModelRow,
 } from './provider-card-types'
 

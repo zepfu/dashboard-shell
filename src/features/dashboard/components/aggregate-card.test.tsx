@@ -19,6 +19,12 @@ const mockData = {
   p95_ms: 1200,
   cache_input: 0,
   cache_creation: 0,
+  token_coverage: {
+    tokens_in: 'complete' as const,
+    tokens_out: 'complete' as const,
+    cache_input: 'complete' as const,
+    cache_creation: 'complete' as const,
+  },
   cache_miss_usd: 0,
   reasoning_reported: 100,
   reasoning_estimated: 90,
