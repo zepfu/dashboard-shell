@@ -57,9 +57,9 @@ test('default population shows muse and alias and hides validation', async () =>
   expect(muse).toHaveTextContent('Model muse-2')
   expect(muse).toHaveTextContent('Route flags direct')
   expect(muse).toHaveTextContent('History continuing')
-  expect(muse).toHaveTextContent('First follow-up later')
+  expect(muse).toHaveTextContent('Baseline true')
+  expect(muse).toHaveTextContent('First follow-up false')
   expect(screen.queryByRole('article', { name: 'nous nous-free' })).toBeNull()
-  expect(muse.textContent).not.toMatch(/\bfalse\b/)
 
   await user.click(screen.getByRole('checkbox', { name: 'validation' }))
 
@@ -119,7 +119,7 @@ test('muse cost is unavailable and the subagent row shows 0.12', async () => {
   const grok = groupArticle('xai', 'grok-3')
   expect(grok).toHaveTextContent('Alias grok')
   expect(grok).toHaveTextContent('Route flags codex_via_grok')
-  expect(grok).toHaveTextContent('first follow-up')
+  expect(grok).toHaveTextContent('First follow-up true')
   expect(within(grok).getByTestId('estimated-cost')).toHaveTextContent('0.12')
   expect(within(grok).getByTestId('price-basis')).toHaveTextContent(
     'observed_response_cost'
@@ -128,7 +128,7 @@ test('muse cost is unavailable and the subagent row shows 0.12', async () => {
   expect(within(grok).getByTestId('input-token-reuse')).toHaveTextContent(
     '0/400'
   )
-  expect(grok.textContent).not.toMatch(/\btrue\b/)
+  expect(grok).toHaveTextContent('Baseline true')
 })
 
 test('empty groups show no traffic and no fake zero rate', () => {
@@ -180,28 +180,41 @@ test('same route flags and different attempt classes do not share call ids', asy
   const user = userEvent.setup()
   const primary: PromptCacheGroup = {
     ...fixture.groups[0]!,
+    endpoint: null,
+    account_scope: null,
+    revision: null,
     attempt_class: 'primary',
+    estimate_quality: null,
   }
   const retry: PromptCacheGroup = {
-    ...fixture.groups[0]!,
+    ...primary,
     attempt_class: 'retry',
   }
   const primaryDetail: PromptCacheDetail = {
     ...fixture.details[0]!,
-    provider: 'muse',
-    model: 'muse-2',
+    provider: primary.provider,
+    model: primary.model,
+    endpoint: null,
+    alias: primary.alias,
+    account_scope: null,
+    revision: null,
+    workload: primary.workload,
+    phase: primary.phase,
     attempt_class: 'primary',
+    baseline: primary.baseline,
+    first_followup: primary.first_followup,
+    history_kind: primary.history_kind,
+    estimate_quality: null,
+    route: primary.route,
     prompt: 'INJECTED_PROMPT_TEXT',
     api_key: 'sk-INJECTED_KEY',
     messages: [{ role: 'user', content: 'INJECTED_MESSAGE_TEXT' }],
   }
   const retryDetail: PromptCacheDetail = {
-    ...fixture.details[0]!,
+    ...primaryDetail,
     call_id: 'call-retry',
     predecessor_call_id: 'pred-retry',
     session_id: 'sess-retry',
-    provider: 'muse',
-    model: 'muse-2',
     attempt_class: 'retry',
     prompt: 'OTHER_SESSION_PROMPT',
     api_key: 'sk-OTHER_KEY',
@@ -263,7 +276,7 @@ test('a single-group report shows att-8 and att-9', async () => {
   expect(detail).toHaveTextContent('2026-12-16T01:00:00.000Z')
   expect(detail).toHaveTextContent('no_raw_content')
   expect(detail).toHaveTextContent('divergence not recorded')
-  expect(screen.getByRole('link', { name: /sess-1/ })).toHaveAccessibleName(
+  expect(screen.getByRole('button', { name: /sess-1/ })).toHaveAccessibleName(
     /att-9/
   )
   expect(document.body.textContent).not.toContain('INJECTED_PROMPT_TEXT')
@@ -300,15 +313,15 @@ test('switching the window from 24h to 1h changes the visible since', async () =
   expect(until).toHaveTextContent(NOW)
 })
 
-test('boolean first_followup true renders as first follow-up', () => {
-  const { container } = renderPanel({
+test('boolean first_followup true renders as the word true', () => {
+  renderPanel({
     ...fixture,
     groups: [{ ...fixture.groups[0]!, first_followup: true }],
     details: [],
   })
   const row = groupArticle('muse', 'muse-2')
-  expect(row).toHaveTextContent('First follow-up first follow-up')
-  expect(container.textContent).not.toMatch(/\btrue\b/)
+  expect(row).toHaveTextContent('First follow-up true')
+  expect(row).toHaveTextContent('Baseline true')
   cleanup()
 
   const { container: unknownContainer } = renderPanel({
@@ -429,6 +442,8 @@ test('undefined report loads the published prompt-cache report', async () => {
   )
   expect(urls().some((url) => url.includes('details=true'))).toBe(true)
   expect(urls().some((url) => url.includes('workload=ordinary'))).toBe(true)
+  expect(urls().some((url) => url.includes('group_limit=1000'))).toBe(true)
+  expect(urls().some((url) => url.includes('limit=200'))).toBe(true)
 
   const callsBeforeWindow = fetchMock.mock.calls.length
   await user.click(screen.getByRole('button', { name: '1h' }))
@@ -487,6 +502,9 @@ test('changing the environment changes the prompt-cache fetch URL', async () => 
     expect(urls().some((url) => url.includes('environment=litellm-beta'))).toBe(
       true
     )
+    expect(
+      screen.getByRole('article', { name: 'live live-model' })
+    ).toBeTruthy()
   })
 })
 
@@ -538,7 +556,7 @@ test('a detail attempt id is shown with the call id', async () => {
   const detail = screen.getByRole('article', { name: 'Call call-9' })
   expect(detail).toHaveTextContent('Attempt att-9')
   expect(detail).toHaveTextContent('Call call-9')
-  expect(screen.getByRole('link', { name: /sess-1/ })).toHaveAccessibleName(
+  expect(screen.getByRole('button', { name: /sess-1/ })).toHaveAccessibleName(
     'Session sess-1 call call-9 Attempt att-9'
   )
 })
@@ -584,4 +602,408 @@ test('null predecessor renders the words no predecessor', async () => {
   expect(screen.getByRole('article', { name: 'Call att-9' })).toHaveTextContent(
     'no predecessor'
   )
+})
+
+test('baseline false stays hidden until all baselines are shown', async () => {
+  const user = userEvent.setup()
+  renderPanel({
+    ...fixture,
+    groups: [
+      fixture.groups[0]!,
+      {
+        ...fixture.groups[0]!,
+        provider: 'other',
+        model: 'other-model',
+        baseline: false,
+      },
+    ],
+    details: [],
+  })
+
+  expect(
+    screen.queryByRole('article', { name: 'other other-model' })
+  ).toBeNull()
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Baseline' }),
+    'all'
+  )
+  const other = groupArticle('other', 'other-model')
+  expect(other).toHaveTextContent('Baseline false')
+  expect(other).toHaveTextContent('First follow-up false')
+})
+
+test('different first_followup values do not share call ids', async () => {
+  const user = userEvent.setup()
+  const later: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    endpoint: null,
+    account_scope: null,
+    revision: null,
+    attempt_class: null,
+    estimate_quality: null,
+    first_followup: false,
+  }
+  const first: PromptCacheGroup = {
+    ...later,
+    first_followup: true,
+  }
+  const laterDetail: PromptCacheDetail = {
+    ...fixture.details[0]!,
+    provider: later.provider,
+    model: later.model,
+    endpoint: null,
+    alias: later.alias,
+    account_scope: null,
+    revision: null,
+    workload: later.workload,
+    phase: later.phase,
+    attempt_class: null,
+    baseline: later.baseline,
+    first_followup: false,
+    history_kind: later.history_kind,
+    estimate_quality: null,
+    route: later.route,
+    call_id: 'later-call',
+  }
+  const firstDetail: PromptCacheDetail = {
+    ...laterDetail,
+    first_followup: true,
+    call_id: 'first-call',
+    session_id: 'sess-first',
+    predecessor_call_id: 'pred-first',
+  }
+  renderPanel({
+    ...fixture,
+    groups: [later, first],
+    details: [laterDetail, firstDetail],
+  })
+
+  const cards = screen.getAllByRole('article', { name: 'muse muse-2' })
+  const laterCard = cards.find((card) =>
+    card.textContent?.includes('First follow-up false')
+  )
+  expect(laterCard).toBeTruthy()
+  await user.click(
+    within(laterCard as HTMLElement).getByRole('button', {
+      name: 'Select muse muse-2',
+    })
+  )
+  expect(screen.getByRole('article', { name: 'Call later-call' })).toBeTruthy()
+  expect(screen.queryByRole('article', { name: 'Call first-call' })).toBeNull()
+  expect(document.body.textContent).not.toContain('sess-first')
+  expect(document.body.textContent).not.toContain('pred-first')
+})
+
+test('group_ref drill-down ignores the other group call ids', async () => {
+  const user = userEvent.setup()
+  renderPanel({
+    ...fixture,
+    groups: [
+      { ...fixture.groups[0]!, group_ref: 'g-left' },
+      {
+        ...fixture.groups[0]!,
+        model: 'muse-2b',
+        group_ref: 'g-right',
+      },
+    ],
+    details: [
+      { ...fixture.details[0]!, group_ref: 'g-left', call_id: 'left-call' },
+      {
+        ...fixture.details[0]!,
+        group_ref: 'g-right',
+        call_id: 'right-call',
+        session_id: 'sess-right',
+      },
+    ],
+  })
+
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  expect(screen.getByRole('article', { name: 'Call left-call' })).toBeTruthy()
+  expect(screen.queryByRole('article', { name: 'Call right-call' })).toBeNull()
+  expect(document.body.textContent).not.toContain('sess-right')
+})
+
+test('a truncated page with measured traffic and no cards does not say no traffic', () => {
+  renderPanel({
+    ...fixture,
+    groups: [],
+    details: [],
+    summary: {
+      measured: 4,
+      hits: 1,
+      misses: 3,
+      groups_total: 4,
+      groups_returned: 0,
+    },
+    coverage: {
+      completeness: 'truncated',
+      truncation: { groups: true, details: false },
+      gaps: [],
+    },
+  })
+
+  expect(
+    screen.getByText('the returned page has no matching cards')
+  ).toBeTruthy()
+  expect(screen.queryByText('no traffic')).toBeNull()
+  expect(screen.getByTestId('prompt-cache-limited-slice')).toHaveTextContent(
+    'Measured 4'
+  )
+})
+
+test('opening a session fetches diagnostics without rendering secrets', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (!url.includes('/api/shell/reports/usage/session-diagnostics')) {
+      throw new Error(`unexpected fetch ${url}`)
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          sessionDiagnostics: [{ id: 'row-1' }, { id: 'row-2' }],
+          prompt: 'SECRET_PROMPT',
+          api_key: 'sk-SECRET',
+          messages: [{ content: 'SECRET_MESSAGE' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  })
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [fixture.details[0]!],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  await user.click(screen.getByRole('button', { name: /sess-1/ }))
+  expect(await screen.findByText('Session sess-1 diagnostics 2')).toBeTruthy()
+  const diagnosticUrl = fetchMock.mock.calls
+    .map((call) => String(call[0]))
+    .find((url) => url.includes('session-diagnostics'))
+  const parsed = new URL(diagnosticUrl ?? '', 'http://localhost')
+  expect(parsed.searchParams.get('session_id')).toBe('sess-1')
+  expect(parsed.searchParams.get('from')).toBe('2026-12-15T12:00:00.000Z')
+  expect(parsed.searchParams.get('to')).toBe(NOW)
+  expect(document.body.textContent).not.toContain('SECRET_PROMPT')
+  expect(document.body.textContent).not.toContain('SECRET_MESSAGE')
+  expect(document.body.textContent).not.toContain('sk-SECRET')
+})
+
+test('merged workloads do not keep the first workload summary', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const workload = new URL(
+      String(input),
+      'http://localhost'
+    ).searchParams.get('workload')
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          schema_version: 1,
+          environment: 'somewhere-else',
+          summary: {
+            measured: workload === 'ordinary' ? 99 : 1,
+            hits: 1,
+            misses: 1,
+            groups_total: 2,
+            groups_returned: 1,
+          },
+          groups: [
+            {
+              ...fixture.groups[0],
+              provider: workload,
+              model: `${workload}-model`,
+              workload,
+            },
+          ],
+          details: [],
+          coverage: {
+            completeness: 'truncated',
+            truncation: { groups: true, details: false },
+            gaps: [],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  })
+
+  render(<PromptCachePanel now={NOW} />)
+  expect(await screen.findByText(/Measured 99/)).toBeTruthy()
+  await user.click(screen.getByRole('checkbox', { name: 'validation' }))
+  await screen.findByRole('article', { name: 'validation validation-model' })
+  expect(screen.queryByText(/Measured 99/)).toBeNull()
+  expect(screen.queryByTestId('prompt-cache-limited-slice')).toBeNull()
+})
+
+test('a null alias detail response with two groups is not unique', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  const group: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    provider: 'live',
+    model: 'live-model',
+    alias: null,
+  }
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    const isDetail = url.searchParams.get('provider') === 'live'
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          schema_version: 1,
+          environment: 'litellm-alpha',
+          groups: isDetail
+            ? [group, { ...group, first_followup: true }]
+            : [group],
+          details: [{ ...fixture.details[0], call_id: 'should-not-show' }],
+          coverage: {
+            completeness: 'complete',
+            truncation: { groups: false, details: false },
+            gaps: [],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  })
+
+  render(<PromptCachePanel now={NOW} />)
+  await user.click(
+    await screen.findByRole('button', { name: 'Select live live-model' })
+  )
+  expect(await screen.findByText('detail scope is not unique')).toBeTruthy()
+  expect(
+    screen.queryByRole('article', { name: 'Call should-not-show' })
+  ).toBeNull()
+  const detailUrl = fetchMock.mock.calls
+    .map((call) => String(call[0]))
+    .find((url) => url.includes('provider=live'))
+  const parsed = new URL(detailUrl ?? '', 'http://localhost')
+  expect(parsed.searchParams.get('model')).toBe('live-model')
+  expect(parsed.searchParams.get('endpoint')).toBe('')
+  expect(parsed.searchParams.get('workload')).toBe('ordinary')
+  expect(parsed.searchParams.get('phase')).toBe('warm')
+  expect(parsed.searchParams.has('alias')).toBe(false)
+  expect(parsed.searchParams.has('account_scope')).toBe(false)
+  expect(parsed.searchParams.has('revision')).toBe(false)
+})
+
+test('group and detail fetches send independent group_limit and limit', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  const group: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    provider: 'live',
+    model: 'live-model',
+    alias: 'alias-live',
+    endpoint: 'https://example.test/v1',
+    group_ref: 'a'.repeat(32),
+  }
+  fetchMock.mockImplementation(() =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          schema_version: 1,
+          groups: [group],
+          details: [],
+          coverage: { completeness: 'complete', gaps: [] },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  )
+
+  render(<PromptCachePanel now={NOW} />)
+  await screen.findByRole('article', { name: 'live live-model' })
+  const groupUrl = new URL(
+    String(fetchMock.mock.calls[0]?.[0]),
+    'http://localhost'
+  )
+  expect(groupUrl.searchParams.get('group_limit')).toBe('1000')
+  expect(groupUrl.searchParams.get('limit')).toBe('200')
+  expect(groupUrl.searchParams.has('group_ref')).toBe(false)
+
+  await user.click(
+    screen.getByRole('button', { name: 'Select live live-model' })
+  )
+  await waitFor(() => {
+    expect(
+      fetchMock.mock.calls.some((call) =>
+        String(call[0]).includes('provider=live')
+      )
+    ).toBe(true)
+  })
+  const detailUrl = new URL(
+    fetchMock.mock.calls
+      .map((call) => String(call[0]))
+      .find((url) => url.includes('provider=live')) ?? '',
+    'http://localhost'
+  )
+  expect(detailUrl.searchParams.get('group_limit')).toBe('1000')
+  expect(detailUrl.searchParams.get('limit')).toBe('200')
+  expect(detailUrl.searchParams.get('provider')).toBe('live')
+  expect(detailUrl.searchParams.get('model')).toBe('live-model')
+  expect(detailUrl.searchParams.get('endpoint')).toBe('https://example.test/v1')
+  expect(detailUrl.searchParams.get('workload')).toBe('ordinary')
+  expect(detailUrl.searchParams.get('phase')).toBe('warm')
+  expect(detailUrl.searchParams.get('alias')).toBe('alias-live')
+  expect(detailUrl.searchParams.has('group_ref')).toBe(false)
+})
+
+test('truncated details keep the selected group_ref call id and the limited slice', async () => {
+  const user = userEvent.setup()
+  renderPanel({
+    ...fixture,
+    groups: [
+      { ...fixture.groups[0]!, group_ref: 'g-left' },
+      {
+        ...fixture.groups[0]!,
+        model: 'muse-2b',
+        group_ref: 'g-right',
+      },
+    ],
+    details: [
+      {
+        ...fixture.details[0]!,
+        group_ref: 'g-left',
+        call_id: 'left-call',
+        outcome: 'miss',
+      },
+      {
+        ...fixture.details[0]!,
+        group_ref: 'g-right',
+        call_id: 'right-call',
+        outcome: 'miss',
+        session_id: 'sess-right',
+      },
+    ],
+    summary: {
+      measured: 9,
+      hits: 2,
+      misses: 7,
+      groups_total: 2,
+      groups_returned: 2,
+      details_total: 249,
+      details_returned: 200,
+    },
+    coverage: {
+      completeness: 'truncated',
+      truncation: { groups: false, details: true },
+      gaps: [],
+    },
+  })
+
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+
+  expect(screen.getByRole('article', { name: 'Call left-call' })).toBeTruthy()
+  expect(screen.queryByRole('article', { name: 'Call right-call' })).toBeNull()
+  expect(document.body.textContent).not.toContain('sess-right')
+  const slice = screen.getByTestId('prompt-cache-limited-slice')
+  expect(slice).toHaveTextContent('limited slice')
+  expect(slice).toHaveTextContent('Groups 2/2')
+  expect(document.body.textContent?.toLowerCase()).not.toContain('full miss')
 })

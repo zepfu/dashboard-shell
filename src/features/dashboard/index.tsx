@@ -50,6 +50,7 @@ import PhosphorDashboard, {
 } from './components/phosphor-dashboard'
 import { PhosphorLayout } from './components/phosphor-layout'
 import { PhosphorSidebar } from './components/phosphor-sidebar'
+import { PromptCachePanel } from './components/prompt-cache-panel'
 import {
   SlicerBar,
   type SlicerFilters,
@@ -965,6 +966,7 @@ export function Dashboard(): ReactElement {
             />
           </div>
           <ConfigChangeCoverage summary={summaryReport?.summary} />
+          <PromptCachePanel />
 
           {/* Main dashboard content */}
           {/* 15-C.4: searchTerm passed for client-side row filtering */}

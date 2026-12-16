@@ -144,6 +144,16 @@ beforeEach(() => {
         decisions: [],
         decision: null,
       })
+    ),
+    http.get('/api/shell/reports/prompt-cache', () =>
+      HttpResponse.json({
+        schema_version: 1,
+        environment: 'litellm-alpha',
+        groups: [],
+        details: [],
+        summary: { measured: 0, groups_total: 0, groups_returned: 0 },
+        coverage: { completeness: 'complete', gaps: [] },
+      })
     )
   )
   registerQuotaHistoryHandler()
@@ -2362,6 +2372,105 @@ describe('Dashboard — Wave 3 core orchestration', () => {
       // Sanity: current usage also loaded.
       expect(currentUsageRequestCount).toBeGreaterThanOrEqual(1)
       expect(usageRequests.length).toBeGreaterThanOrEqual(2)
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: restoreMatchMedia,
+      })
+    }
+  }, 20_000)
+
+  test('prompt cache is present at 1440px without the prior comparison request', async () => {
+    const restoreMatchMedia = window.matchMedia
+    try {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: (query: string) => {
+          const minWidth = /min-width:\s*(\d+)px/.exec(query)
+          const viewportWidth = 1440
+          return {
+            matches:
+              minWidth !== null ? viewportWidth >= Number(minWidth[1]) : false,
+            media: query,
+            onchange: null,
+            addListener: () => undefined,
+            removeListener: () => undefined,
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined,
+            dispatchEvent: () => false,
+          }
+        },
+      })
+
+      let priorWindowRequestCount = 0
+      server.use(
+        http.get('/api/shell/reports/usage', ({ request }) => {
+          const url = new URL(request.url)
+          if (
+            isPriorUsageReportRequest(
+              url.searchParams.get('from'),
+              url.searchParams.get('to')
+            )
+          ) {
+            priorWindowRequestCount += 1
+          }
+          return HttpResponse.json(MOCK_REPORT)
+        })
+      )
+      server.use(
+        http.get('/api/shell/reports/quotas', () =>
+          HttpResponse.json({
+            metadata: {
+              generatedAt: '2026-05-19T00:00:00Z',
+              latestRecordAt: null,
+              latestRecordAgeMinutes: null,
+              latestRecordStale: false,
+              staleRecordThresholdMinutes: 60,
+            },
+            quotas: [],
+          })
+        )
+      )
+      registerTokenTrendSummaryHandler()
+      registerQuotaRangeHistoryHandler()
+      registerQuotaHistoryHandler()
+
+      const Dashboard = await importDashboard()
+      const client = makeClient()
+      renderWithClient(Dashboard, client)
+
+      await waitFor(
+        () => {
+          expect(
+            screen.getByRole('region', { name: 'Prompt cache' })
+          ).toBeInTheDocument()
+        },
+        { timeout: 10_000 }
+      )
+      expect(
+        screen.queryByRole('heading', { name: /provider comparison/i })
+      ).not.toBeInTheDocument()
+
+      await waitFor(
+        () => {
+          expect(priorWindowRequestCount).toBe(1)
+        },
+        { timeout: 10_000 }
+      )
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      })
+      expect(priorWindowRequestCount).toBe(1)
+      const comparisonQueries = client
+        .getQueryCache()
+        .getAll()
+        .filter((query) => query.queryKey[0] === 'usage-report-phosphor-prior')
+      for (const query of comparisonQueries) {
+        expect(query.state.dataUpdatedAt).toBe(0)
+        expect(query.state.fetchStatus).toBe('idle')
+      }
     } finally {
       Object.defineProperty(window, 'matchMedia', {
         writable: true,
