@@ -56,9 +56,6 @@ import {
 } from './prompt-cache-panel'
 import type { TrendBucket } from './token-trend-chart'
 
-/** Used when the parent has no dashboard clock yet. Avoids reading Date.now. */
-const PROMPT_CACHE_CLOCK_FALLBACK = '1970-01-01T00:00:00.000Z'
-
 /** Props for ComparisonPanel. */
 interface ComparisonPanelProps {
   /** Canonical provider names to display (from deriveProviders). */
@@ -101,11 +98,11 @@ interface ComparisonPanelProps {
    */
   priorStats?: ProviderCurrentStats[]
   /**
-   * Published prompt-cache report. Null until the parent has a report.
-   * The panel distinguishes request hit rate from input-token reuse.
+   * Published prompt-cache report. Omit it to load the report API.
+   * Null is explicit and does not fetch.
    */
   promptCacheReport?: PromptCacheReport | null
-  /** ISO clock for the prompt-cache window. Omit to avoid a live clock read. */
+  /** ISO clock for the prompt-cache window. Omit it and the panel captures one timestamp at mount. */
   now?: string
   promptCacheLoadError?: PromptCacheLoadError
 }
@@ -233,7 +230,7 @@ export function ComparisonPanel({
   trendBuckets,
   periodDays = 1,
   priorStats,
-  promptCacheReport = null,
+  promptCacheReport,
   now,
   promptCacheLoadError,
 }: ComparisonPanelProps): ReactElement {
@@ -485,9 +482,9 @@ export function ComparisonPanel({
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {stat.avgCachePct != null && stat.avgCachePct > 0
-                    ? `${stat.avgCachePct.toFixed(1)}%`
-                    : '—'}
+                  {stat.avgCachePct == null
+                    ? '—'
+                    : `${stat.avgCachePct.toFixed(1)}%`}
                 </td>
 
                 {/* Burn — avg daily spend (totalCost / periodDays) */}
@@ -538,7 +535,7 @@ export function ComparisonPanel({
       </div>
       <PromptCachePanel
         report={promptCacheReport}
-        now={now ?? PROMPT_CACHE_CLOCK_FALLBACK}
+        {...(now !== undefined ? { now } : {})}
         loadError={promptCacheLoadError}
       />
     </div>
