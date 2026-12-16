@@ -11,7 +11,12 @@ There is no second process.
 `provider`, `model`, `endpoint`, `workload`, `phase`, `session_id`,
 `alias`, `account_scope`, `revision`, `attempt_id`,
 `lookbehind_seconds`, `comparison_gap_seconds`, and `details`. There is
-no `route` query parameter. `limit` defaults to 50 and its maximum is 200.
+no `route` query parameter and no `group_ref` query parameter.
+
+`limit` bounds only details. It defaults to 50 and its maximum is 200.
+`group_limit` bounds only groups. It defaults to 1000 and its maximum
+is 2000. The panel requests `group_limit=1000` and `limit=200`. A comma
+in `session_id` is rejected. The caller supplies one session id.
 
 The API window is at most 31 days. The caller supplies no SQL.
 
@@ -21,10 +26,24 @@ persistent LiteLLM checkout.
 
 ## Shape
 
-`schema_version` is 1. The payload has `groups`, `details`, and
-`coverage`. `coverage.completeness` is `complete`, `truncated`, or
-`gapped`. Each `coverage.gaps` entry is an object with `kind`, `call_id`,
-and `session_id`. `truncation` has boolean `groups` and `details`.
+`schema_version` is 1. The payload has `summary`, `groups`, `details`,
+and `coverage`. `summary` counts the whole window: attempts, measured,
+hits, misses, unknown, ineligible, `groups_total`, `groups_returned`,
+`details_total`, `details_returned`, and `conflict_attempts`.
+`conflict_attempts` is a number or null. A short page does not shrink
+those totals. Null counters stay null.
+
+Each group and each detail may include `group_ref`, 32 lowercase hex
+characters. `coverage.group_reference` names the algorithm, the join
+`group_ref`, and the identity fields. Join a detail to its group only
+on `group_ref`. The digest has no session id, prompt, or credential.
+
+`coverage.completeness` is `complete`, `truncated`, or `gapped`.
+`truncation.groups` and `truncation.details` are separate. A complete
+group page with a short detail page is a limited miss list, not a
+limited group slice. Each `coverage.gaps` entry keeps `kind` and, when
+the producer sent an integer, `count`. It does not keep `call_id` or
+`session_id`.
 
 `route` is an object with `paid`, `free`, `direct`, `aliased`, and
 `codex_via_grok`. `first_followup` is a boolean or null.
@@ -42,16 +61,28 @@ The UI presets are 1h, 24h, 48h, and 7d. Each preset is a UTC window
 `(since, until]`.
 
 The default workload is ordinary. Validation, subagent, review
-(`auto_review`), and memory are explicit.
+(`auto_review`), memory, unknown, and synthetic are explicit controls
+and stay separate from ordinary. Baseline defaults to true.
+Non-baseline selects baseline false, including synthetic. Unknown with
+non-baseline is how unclassified historical rows appear. An empty
+ordinary baseline view says there is no ordinary baseline traffic.
 
 Phases are separate from the first follow-up and from the gap class. The
 gap class is new versus idle.
 
 ## Drill-down
 
-Details use `call_id` and `predecessor_call_id`, not `attempt_id`. A row
-can include the gap, counts, and field changes, plus a cause or an
-evidence gap. It does not include raw prompts or keys.
+Details keep `call_id`, `attempt_id`, `predecessor_call_id`, and
+`group_ref`. A row can include the gap, counts, and field changes, plus
+a cause or an evidence gap. Optional short strings `comparison_reason`,
+`attributed_cause`, `uncertainty`, and `observed_difference` are kept
+when the producer sends them. A missing value stays null. The row does
+not include raw prompts, keys, or message bodies.
+
+Session diagnostics uses `YYYY-MM-DD` UTC calendar dates, the panel
+environment, and one session id. An ISO instant is not a valid date. A
+session id that contains a comma is not requested, and the panel says
+diagnostics are unavailable.
 
 ## Install
 
