@@ -4,8 +4,13 @@
  * Moved from phosphor-dashboard.test.tsx (fork-review E1).
  */
 import { describe, test, expect } from 'vitest'
-import type { UsageReportProviderLatencyHealthRow } from '../api/usage-report'
-import { buildTopModels, deriveProviders } from './ledger-rows'
+import type {
+  UsageReportProviderLatencyHealthRow,
+  UsageReportProviderStatusUsageRow,
+  UsageReportRow,
+} from '../api/usage-report'
+import { cachePctFromTokens } from './ledger-math'
+import { buildModelRows, buildTopModels, deriveProviders } from './ledger-rows'
 
 describe('S1-11 — buildTopModels falls back to total_p95_ms', () => {
   test('test_buildTopModels_falls_back_to_total_p95_ms', () => {
@@ -71,6 +76,123 @@ describe('S1-11 — buildTopModels falls back to total_p95_ms', () => {
     expect(top[0]?.model).toBe('local-llama-3.3')
     expect(top[0]?.p95_ms).toBe(150)
     expect(top[0]?.p95_ms).not.toBeNull()
+  })
+})
+
+function cacheUsageRow(overrides: Partial<UsageReportRow>): UsageReportRow {
+  return {
+    provider: 'anthropic',
+    model: 'claude',
+    repository: 'repo',
+    token_in: 100,
+    token_cache_input: 0,
+    token_cache_creation: 0,
+    token_total: 100,
+    traces: 1,
+    usd_cost: 0,
+    ...overrides,
+  } as UsageReportRow
+}
+
+describe('ledger cache reuse uses measured reads only', () => {
+  const status = [
+    {
+      provider: 'anthropic',
+      model: 'claude',
+      traces: 2,
+      token_total: 100,
+      usd_cost: 0,
+    },
+  ] as UsageReportProviderStatusUsageRow[]
+
+  test('cache creation does not increase the read ratio', () => {
+    const [row] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          token_in: 100,
+          token_cache_input: 25,
+          token_cache_creation: 75,
+        }),
+      ],
+      []
+    )
+    expect(row?.cache_toks).toBe(25)
+    expect(row?.cache_pct).toBe(25)
+    expect(row?.cache_pct).not.toBe(100)
+    expect(row?.repositoryChildren[0]?.cache_toks).toBe(25)
+    expect(row?.repositoryChildren[0]?.cache_pct).toBe(25)
+  })
+
+  test('a missing read stays unknown instead of becoming zero', () => {
+    const [row] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          repository: 'repo-a',
+          token_in: 100,
+          token_cache_input: 40,
+          token_cache_creation: 10,
+        }),
+        cacheUsageRow({
+          repository: 'repo-a',
+          token_in: 50,
+          token_cache_input: null,
+          token_cache_creation: 90,
+        }),
+      ],
+      []
+    )
+    expect(row?.cache_toks).toBeUndefined()
+    expect(row?.cache_pct).toBeUndefined()
+    expect(row?.repositoryChildren[0]?.cache_toks).toBeUndefined()
+    expect(row?.repositoryChildren[0]?.cache_pct).toBeUndefined()
+  })
+
+  test('an explicit zero read over positive input is zero', () => {
+    const [row] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          token_in: 80,
+          token_cache_input: 0,
+          token_cache_creation: 40,
+        }),
+      ],
+      []
+    )
+    expect(row?.cache_toks).toBe(0)
+    expect(row?.cache_pct).toBe(0)
+    expect(cachePctFromTokens(0, 80)).toBe(0)
+    expect(cachePctFromTokens(0, 0)).toBeUndefined()
+    expect(cachePctFromTokens(0, null)).toBeUndefined()
+    expect(cachePctFromTokens(-1, 80)).toBeUndefined()
+  })
+
+  test('a missing input on any row leaves the cache percent unknown', () => {
+    const [row] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          repository: 'repo-a',
+          token_in: 100,
+          token_cache_input: 10,
+        }),
+        cacheUsageRow({
+          repository: 'repo-a',
+          token_in: null,
+          token_cache_input: 10,
+        }),
+      ],
+      []
+    )
+    expect(row?.cache_pct).toBeUndefined()
+    expect(row?.cache_pct).not.toBe(cachePctFromTokens(20, 100))
+    expect(row?.repositoryChildren[0]?.cache_pct).toBeUndefined()
   })
 })
 

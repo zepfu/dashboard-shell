@@ -7,8 +7,8 @@ export function roundPct1(value: number): number {
 }
 
 /**
- * Leaf cache percent. A true zero stays undefined so the cell keeps an em dash.
- * A missing input denominator is not coerced to zero.
+ * Read-token cache percent. An explicit 0 read over a positive input is 0.
+ * Missing or non-positive input, and negative reads, stay undefined.
  */
 export function cachePctFromTokens(
   cacheTokens: number,
@@ -21,7 +21,8 @@ export function cachePctFromTokens(
   ) {
     return undefined
   }
-  if (!Number.isFinite(cacheTokens) || cacheTokens <= 0) return undefined
+  if (!Number.isFinite(cacheTokens) || cacheTokens < 0) return undefined
+  if (cacheTokens === 0) return 0
   return roundPct1(cacheTokens / tokensIn)
 }
 

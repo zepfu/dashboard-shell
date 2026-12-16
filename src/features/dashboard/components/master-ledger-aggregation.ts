@@ -177,6 +177,29 @@ function countWeightedLatencyMs(
   return Math.max(0, ...rows.map((row) => row[fallbackField]))
 }
 
+/** Unknown when any row lacks a measured read or input. Explicit 0 stays 0. */
+function coveredCacheReads(
+  rows: readonly ModelRow[]
+): { reads: number; input: number } | undefined {
+  if (rows.length === 0) return undefined
+  let reads = 0
+  let input = 0
+  for (const row of rows) {
+    if (
+      typeof row.cache_toks !== 'number' ||
+      !Number.isFinite(row.cache_toks) ||
+      row.cache_toks < 0 ||
+      typeof row.tokens_in !== 'number' ||
+      !Number.isFinite(row.tokens_in)
+    ) {
+      return undefined
+    }
+    reads += row.cache_toks
+    input += row.tokens_in
+  }
+  return { reads, input }
+}
+
 function sumMeasured(
   rows: readonly ModelRow[],
   pick: (row: ModelRow) => number | undefined
@@ -212,7 +235,7 @@ export function aggregateRows(
     if (row.cost_usd === null) return sum
     return sum + row.cost_usd
   }, 0)
-  const cacheToks = rows.reduce((sum, row) => sum + (row.cache_toks ?? 0), 0)
+  const coveredCache = coveredCacheReads(rows)
   const errorRows = rows.filter((row) => row.error_pct !== undefined)
   const errorRequestTotal = errorRows.reduce(
     (sum, row) => sum + row.requests,
@@ -284,7 +307,10 @@ export function aggregateRows(
         ? Math.round((weightedErrorTotal / errorRequestTotal) * 10) / 10
         : undefined,
     cost_usd: persistedCostRows.length > 0 ? cost : null,
-    cache_pct: cachePctFromTokens(cacheToks, tokensIn ?? 0),
+    cache_pct:
+      coveredCache === undefined
+        ? undefined
+        : cachePctFromTokens(coveredCache.reads, coveredCache.input),
     cache_miss_pct:
       cacheMissUsdDefined && cost !== null && cost > 0 && cacheMissUsdSum > 0
         ? (cacheMissUsdSum / cost) * 100
@@ -292,7 +318,7 @@ export function aggregateRows(
     cache_miss_usd_cost: cacheMissUsdDefined ? cacheMissUsdSum : undefined,
     reasoning_reported: optionalSum((row) => row.reasoning_reported, true),
     reasoning_estimated: optionalSum((row) => row.reasoning_estimated, true),
-    cache_toks: cacheToks > 0 ? cacheToks : undefined,
+    cache_toks: coveredCache?.reads,
     tool: optionalSum((row) => row.tool),
     git_commits: optionalSum((row) => row.git_commits),
     git_pushes: optionalSum((row) => row.git_pushes),

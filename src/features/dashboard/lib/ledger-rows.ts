@@ -76,6 +76,31 @@ function addMeasuredValue(
   return (current ?? 0) + value
 }
 
+/** Explicit 0 is measured. Null, non-finite, and negative reads are unknown. */
+function measuredCacheRead(
+  value: number | null | undefined
+): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return undefined
+  }
+  return value
+}
+
+function hasMeasuredInput(value: number | null | undefined): boolean {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/** One missing read makes the accumulated read coverage unknown. */
+function addCoveredRead(
+  current: number | null,
+  value: number | null | undefined
+): number | null {
+  if (current === null) return null
+  const read = measuredCacheRead(value)
+  if (read === undefined) return null
+  return current + read
+}
+
 function ledgerP50Ms(
   summary: ModelLatencySummary | undefined,
   fallback: number | null | undefined
@@ -118,11 +143,9 @@ export function buildModelRows(
   // 15-B.2: normalise via canonicalProvider so 'google' rows in report.rows
   // always key as 'google' (not 'gemini'), matching providerStatusUsage keys.
   //
-  // 20-PhosphorDash Fix ⚠-W19-2: also accumulate token_cache_input and
-  // token_cache_creation per provider+model so we can compute cache_pct.
-  // cache_pct = (cache_input + cache_creation) / token_in × 100.
-  // We use token_in (not token_total) as the denominator because cache tokens
-  // are measured relative to input tokens processed.
+  // Cache percent is read tokens / input tokens. cache_creation is kept
+  // separate and is not part of the read ratio. A missing read or input on
+  // any contributing row leaves that coverage unknown.
   // 26-Bundle (operator F#12): extend per-key accumulator with cache_miss and
   // reasoning fields so they can be surfaced in the new ledger columns.
   const tokensByKey = new Map<
@@ -130,8 +153,10 @@ export function buildModelRows(
     {
       token_in?: number
       token_out?: number
-      cache_input: number
+      /** null means at least one contributing row lacked a measured read. */
+      cache_input: number | null
       cache_creation: number
+      input_covered: boolean
       cache_miss_usd: number
       reasoning_reported: number
       reasoning_estimated: number
@@ -144,8 +169,8 @@ export function buildModelRows(
     if (!p || !m) continue
     const key = keyFor(r.provider ?? '', r.model ?? '')
     const existing = tokensByKey.get(key)
-    const ci = r.token_cache_input ?? 0
-    const cc = r.token_cache_creation ?? 0
+    const read = measuredCacheRead(r.token_cache_input)
+    const creation = r.token_cache_creation ?? 0
     const cm_usd = r.cache_miss_usd_cost ?? 0
     const rr = r.token_reasoning_reported ?? 0
     const re = r.token_reasoning_estimated ?? 0
@@ -154,8 +179,9 @@ export function buildModelRows(
       tokensByKey.set(key, {
         token_in: r.token_in ?? undefined,
         token_out: r.token_out ?? undefined,
-        cache_input: ci,
-        cache_creation: cc,
+        cache_input: read === undefined ? null : read,
+        cache_creation: creation,
+        input_covered: hasMeasuredInput(r.token_in),
         cache_miss_usd: cm_usd,
         reasoning_reported: rr,
         reasoning_estimated: re,
@@ -164,8 +190,12 @@ export function buildModelRows(
     } else {
       existing.token_in = addMeasuredValue(existing.token_in, r.token_in)
       existing.token_out = addMeasuredValue(existing.token_out, r.token_out)
-      existing.cache_input += ci
-      existing.cache_creation += cc
+      existing.cache_input = addCoveredRead(
+        existing.cache_input,
+        r.token_cache_input
+      )
+      existing.cache_creation += creation
+      if (!hasMeasuredInput(r.token_in)) existing.input_covered = false
       existing.cache_miss_usd += cm_usd
       existing.reasoning_reported += rr
       existing.reasoning_estimated += re
@@ -244,9 +274,8 @@ export function buildModelRows(
     const modelKey = keyFor(r.provider ?? '', r.model ?? '')
     const repoMap = repositoryChildrenByKey.get(modelKey) ?? new Map()
     const existing = repoMap.get(repo)
-    const cacheTokens =
-      (r.token_cache_input ?? 0) + (r.token_cache_creation ?? 0)
-    const cachePct = cachePctFromTokens(cacheTokens, r.token_in)
+    const read = measuredCacheRead(r.token_cache_input)
+    const inputCovered = hasMeasuredInput(r.token_in)
     const cacheMissUsd = r.cache_miss_usd_cost ?? 0
     const cost = r.usd_cost
     const cacheMissPct =
@@ -268,13 +297,15 @@ export function buildModelRows(
         // C3: no repo-granular error source — omit error_pct (renders —), not 0.0%.
         error_pct: undefined,
         cost_usd: cost ?? null,
-        cache_pct: cachePct,
+        cache_pct:
+          read !== undefined && inputCovered
+            ? cachePctFromTokens(read, r.token_in)
+            : undefined,
         cache_miss_pct: cacheMissPct,
         cache_miss_usd_cost: cacheMissUsd > 0 ? cacheMissUsd : undefined,
         reasoning_reported: r.token_reasoning_reported ?? 0,
         reasoning_estimated: r.token_reasoning_estimated ?? 0,
-        // G1: leaf cache_toks keeps 0 when usage row exists (aggregate suppresses 0 → —).
-        cache_toks: cacheTokens > 0 ? cacheTokens : 0,
+        cache_toks: read,
         tool: r.tool_calls ?? undefined,
         git_commits: r.git_commit ?? undefined,
         git_pushes: r.git_push ?? undefined,
@@ -286,6 +317,7 @@ export function buildModelRows(
         sparkBuckets: sparkBucketsByRepositoryKey.get(`${modelKey}::${repo}`),
       })
     } else {
+      const priorInputCovered = hasMeasuredInput(existing.tokens_in)
       existing.tokens_in = addMeasuredValue(existing.tokens_in, r.token_in)
       existing.tokens_out = addMeasuredValue(existing.tokens_out, r.token_out)
       existing.requests += r.traces ?? 0
@@ -313,7 +345,11 @@ export function buildModelRows(
         (existing.reasoning_reported ?? 0) + (r.token_reasoning_reported ?? 0)
       existing.reasoning_estimated =
         (existing.reasoning_estimated ?? 0) + (r.token_reasoning_estimated ?? 0)
-      existing.cache_toks = (existing.cache_toks ?? 0) + cacheTokens
+      const coveredReads = addCoveredRead(
+        existing.cache_toks === undefined ? null : existing.cache_toks,
+        r.token_cache_input
+      )
+      existing.cache_toks = coveredReads === null ? undefined : coveredReads
       existing.tool = (existing.tool ?? 0) + (r.tool_calls ?? 0)
       existing.git_commits = (existing.git_commits ?? 0) + (r.git_commit ?? 0)
       existing.git_pushes = (existing.git_pushes ?? 0) + (r.git_push ?? 0)
@@ -328,10 +364,11 @@ export function buildModelRows(
       ]
       existing.sparkBuckets =
         sparkBucketsByRepositoryKey.get(repoSparkKey) ?? existing.sparkBuckets
-      existing.cache_pct = cachePctFromTokens(
-        existing.cache_toks ?? 0,
-        existing.tokens_in
-      )
+      const mergedInputCovered = inputCovered && priorInputCovered
+      existing.cache_pct =
+        existing.cache_toks !== undefined && mergedInputCovered
+          ? cachePctFromTokens(existing.cache_toks, existing.tokens_in)
+          : undefined
       existing.cache_miss_pct =
         existing.cost_usd === null
           ? undefined
@@ -414,13 +451,13 @@ export function buildModelRows(
     const tokens_in = tokenAgg?.token_in
     const tokens_out = tokenAgg?.token_out
 
-    const cacheTokensAgg =
-      tokenAgg !== undefined
-        ? tokenAgg.cache_input + tokenAgg.cache_creation
-        : 0
+    const reads =
+      tokenAgg !== undefined && tokenAgg.cache_input !== null
+        ? tokenAgg.cache_input
+        : undefined
     const cache_pct =
-      tokenAgg !== undefined
-        ? cachePctFromTokens(cacheTokensAgg, tokenAgg.token_in)
+      reads !== undefined && tokenAgg?.input_covered === true
+        ? cachePctFromTokens(reads, tokenAgg.token_in)
         : undefined
     const cache_miss_usd_cost =
       tokenAgg !== undefined ? tokenAgg.cache_miss_usd : undefined
@@ -464,12 +501,7 @@ export function buildModelRows(
         reasoning_reported !== undefined ? reasoning_reported : undefined,
       reasoning_estimated:
         reasoning_estimated !== undefined ? reasoning_estimated : undefined,
-      cache_toks:
-        tokenAgg !== undefined
-          ? cacheTokensAgg > 0
-            ? cacheTokensAgg
-            : 0
-          : undefined,
+      cache_toks: reads,
       spark: sparkByKey.get(sparkKey) ?? [row.token_total],
       sparkBuckets: sparkBucketsByKey.get(sparkKey),
       tool: rowToolActivity?.totalCalls,
