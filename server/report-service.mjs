@@ -3527,6 +3527,31 @@ function sessionHistoryResponseCostRowsExpression(alias = 'sh') {
   return `COUNT(${alias}.response_cost_usd)::double precision`
 }
 
+// Column defaults and unmarked cache columns are not measured. A total stays
+// null unless every grouped row has pc16_cache_evidence_v1 presence.
+const CACHE_EVIDENCE_FINITE_NUMERIC_PATTERN =
+  '^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$'
+
+function sessionHistoryCacheEvidenceObjectSql(alias = 'sh') {
+  assertSqlIdentifier(alias, 'Session history alias')
+  return `(CASE WHEN jsonb_typeof(${alias}.metadata->'pc16_cache_evidence_v1') = 'object' THEN ${alias}.metadata->'pc16_cache_evidence_v1' ELSE NULL END)`
+}
+
+function sessionHistoryCacheEvidenceMeasuredCountSql(alias, field) {
+  if (field !== 'cached_read' && field !== 'cache_write') {
+    throw new TypeError(`Unsupported cache evidence field: ${field}`)
+  }
+  const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
+  const countText = `${evidence}->'${field}'->>'count'`
+  return `(CASE WHEN ${evidence} IS NOT NULL AND ${evidence}->'${field}'->>'presence' = 'present' AND ${countText} ~ '${CACHE_EVIDENCE_FINITE_NUMERIC_PATTERN}' AND (${countText})::double precision <> 'NaN'::double precision AND abs((${countText})::double precision) <> 'Infinity'::double precision THEN (${countText})::double precision ELSE NULL END)`
+}
+
+function sessionHistoryMeasuredCacheTotalSql(alias, field, outputName) {
+  assertSqlIdentifier(outputName, 'Cache total output')
+  const measured = sessionHistoryCacheEvidenceMeasuredCountSql(alias, field)
+  return `(CASE WHEN COUNT(${measured}) = COUNT(*) THEN SUM(${measured}) ELSE NULL END)::double precision AS ${outputName}`
+}
+
 function sessionHistoryReportablePredicate(alias = 'sh') {
   return `(
     (
@@ -5066,8 +5091,8 @@ SELECT
     COUNT(*)::double precision AS traces,
     (CASE WHEN COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens) ELSE NULL END)::double precision AS token_in,
     (CASE WHEN COUNT(sh.output_tokens) = COUNT(*) THEN SUM(sh.output_tokens) ELSE NULL END)::double precision AS token_out,
-    (CASE WHEN COUNT(sh.cache_read_input_tokens) = COUNT(*) THEN SUM(sh.cache_read_input_tokens) ELSE NULL END)::double precision AS token_cache_input,
-    (CASE WHEN COUNT(sh.cache_creation_input_tokens) = COUNT(*) THEN SUM(sh.cache_creation_input_tokens) ELSE NULL END)::double precision AS token_cache_creation,
+    ${sessionHistoryMeasuredCacheTotalSql('sh', 'cached_read', 'token_cache_input')},
+    ${sessionHistoryMeasuredCacheTotalSql('sh', 'cache_write', 'token_cache_creation')},
     SUM(COALESCE(sh.reasoning_tokens_reported, 0))::double precision AS token_reasoning_reported,
     SUM(COALESCE(sh.reasoning_tokens_estimated, 0))::double precision AS token_reasoning_estimated,
     SUM(${sessionHistoryTokenSignalExpression()})::double precision AS token_total,
@@ -13762,6 +13787,7 @@ export function buildUsageQuery(searchParams) {
 WITH filtered AS (
     SELECT
 ${usageFilteredColumnSelects.join(',\n')},
+        sh.metadata,
 ${referencePricingFilteredColumnSelectSql('sh')}
     FROM public.session_history sh
     WHERE ${whereParts.join('\n      AND ')}
@@ -13793,8 +13819,8 @@ SELECT
     COUNT(*)::double precision AS traces,
     (CASE WHEN COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens) ELSE NULL END)::double precision AS token_in,
     (CASE WHEN COUNT(sh.output_tokens) = COUNT(*) THEN SUM(sh.output_tokens) ELSE NULL END)::double precision AS token_out,
-    (CASE WHEN COUNT(sh.cache_read_input_tokens) = COUNT(*) THEN SUM(sh.cache_read_input_tokens) ELSE NULL END)::double precision AS token_cache_input,
-    (CASE WHEN COUNT(sh.cache_creation_input_tokens) = COUNT(*) THEN SUM(sh.cache_creation_input_tokens) ELSE NULL END)::double precision AS token_cache_creation,
+    ${sessionHistoryMeasuredCacheTotalSql('sh', 'cached_read', 'token_cache_input')},
+    ${sessionHistoryMeasuredCacheTotalSql('sh', 'cache_write', 'token_cache_creation')},
 
     NULL::text AS reasoning_tokens_sources,
 

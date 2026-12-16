@@ -187,8 +187,8 @@ function focusDashboardShortcutTarget(selector: string): void {
 // ---------------------------------------------------------------------------
 
 interface KpiSummaryShape {
-  token_in: number
-  token_out: number
+  token_in: number | null
+  token_out: number | null
   cost_usd: number | null
   requests: number
   errors: number
@@ -203,8 +203,8 @@ interface KpiSummaryShape {
 function toKpiSummary(
   summary:
     | {
-        token_in: number
-        token_out: number
+        token_in: number | null
+        token_out: number | null
         usd_cost: number | null
         traces: number
       }
@@ -520,8 +520,14 @@ export function Dashboard(): ReactElement {
           ? computeDeltaPct(kpiSummary.cost_usd, priorSummary.usd_cost)
           : null,
       requests: computeDeltaPct(kpiSummary.requests, priorSummary.traces),
-      token_in: computeDeltaPct(kpiSummary.token_in, priorSummary.token_in),
-      token_out: computeDeltaPct(kpiSummary.token_out, priorSummary.token_out),
+      token_in:
+        kpiSummary.token_in !== null && priorSummary.token_in !== null
+          ? computeDeltaPct(kpiSummary.token_in, priorSummary.token_in)
+          : null,
+      token_out:
+        kpiSummary.token_out !== null && priorSummary.token_out !== null
+          ? computeDeltaPct(kpiSummary.token_out, priorSummary.token_out)
+          : null,
       // p95_ms and errors: derived from prior health rows (not in UsageReportSummary).
       // Available only when showComparison is true (full priorReport at ≥3840px).
       p95_ms:

@@ -359,6 +359,40 @@ describe('D1-497 recorded response cost availability', () => {
     )
   })
 
+  test('cache totals are null unless every row has pc16 cache evidence', () => {
+    const params = new URLSearchParams({
+      from: '2026-05-01',
+      to: '2026-05-08',
+    })
+    const summary = compactWhitespace(buildSummaryQuery(params).sql)
+    const usage = compactWhitespace(buildUsageQuery(params).sql)
+    const tokenSignal =
+      '(COALESCE(sh.input_tokens, 0) + COALESCE(sh.output_tokens, 0) + COALESCE(sh.cache_read_input_tokens, 0) + COALESCE(sh.cache_creation_input_tokens, 0) + COALESCE(sh.reasoning_tokens_reported, 0) + COALESCE(sh.reasoning_tokens_estimated, 0))'
+
+    for (const sql of [summary, usage]) {
+      expect(sql).toContain(
+        "jsonb_typeof(sh.metadata->'pc16_cache_evidence_v1') = 'object'"
+      )
+      expect(sql).toContain("->'cached_read'->>'presence' = 'present'")
+      expect(sql).toContain("->'cache_write'->>'presence' = 'present'")
+      expect(sql).toContain(
+        "->>'count' ~ '^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$'"
+      )
+      expect(sql).toContain(
+        'COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens)'
+      )
+      expect(sql).toContain(
+        'COUNT(sh.output_tokens) = COUNT(*) THEN SUM(sh.output_tokens)'
+      )
+      expect(sql).not.toContain('SUM(sh.cache_read_input_tokens)')
+      expect(sql).not.toContain('SUM(sh.cache_creation_input_tokens)')
+      expect(sql).not.toContain('COUNT(sh.cache_read_input_tokens)')
+      expect(sql).not.toContain('COUNT(sh.cache_creation_input_tokens)')
+      expect(sql).toContain(`SUM(${tokenSignal})::double precision`)
+    }
+    expect(usage).toContain('sh.metadata,')
+  })
+
   test('quota usage breakdowns preserve missing cost separately from recorded zero', () => {
     const historySql = buildQuotaHistoryQuery(new URLSearchParams()).sql
     const rangeSql = buildQuotaRangeHistoryQuery(
