@@ -120,6 +120,9 @@ export function parsePromptCacheFilters(searchParams) {
     if (!searchParams.has(key)) continue
     const value = searchParams.get(key)
     if (!isBoundedFilterValue(value)) return invalidFilter()
+    // Dashboard CSV filters split session_id. This caller must not keep a
+    // comma-separated value as one equality selection.
+    if (key === 'session_id' && value.includes(',')) return invalidFilter()
     filter[key] = value
   }
 
@@ -408,6 +411,10 @@ function sanitizeDetail(source) {
     gap_seconds: finiteOrNull(source.gap_seconds),
     outcome: stringOrNull(source.outcome),
     miss_reason: stringOrNull(source.miss_reason),
+    comparison_reason: shortStringOrNull(source.comparison_reason),
+    attributed_cause: shortStringOrNull(source.attributed_cause),
+    uncertainty: shortStringOrNull(source.uncertainty),
+    observed_difference: shortStringOrNull(source.observed_difference),
     current: sanitizeTokenCounts(source.current),
     predecessor: sanitizeTokenCounts(source.predecessor),
     first_divergence_index: finiteOrNull(source.first_divergence_index),

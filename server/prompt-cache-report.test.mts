@@ -427,6 +427,10 @@ describe('prompt cache report API', () => {
     expect(sanitized.details[0]).toMatchObject({
       call_id: 'call-9',
       attempt_id: 'attempt-9',
+      comparison_reason: 'prefix_changed',
+      attributed_cause: 'toolset',
+      uncertainty: 'partial_history',
+      observed_difference: 'tool_order',
     })
     expect(sanitized.coverage.gaps).toEqual([
       { kind: 'null_start_time', count: 1 },
@@ -507,6 +511,81 @@ describe('prompt cache report API', () => {
     expect(JSON.stringify(mixed.coverage.gaps)).not.toContain('session_id')
     expect(JSON.stringify(mixed.coverage.gaps)).not.toContain('call-hidden')
     expect(JSON.stringify(mixed.coverage.gaps)).not.toContain('call-fraction')
+  })
+
+  test('keeps short detail strings and drops objects, prompts, and keys', () => {
+    const sanitized = sanitizePromptCacheReport(fixture)
+    expect(sanitized.details[0]).toMatchObject({
+      comparison_reason: 'prefix_changed',
+      attributed_cause: 'toolset',
+      uncertainty: 'partial_history',
+      observed_difference: 'tool_order',
+    })
+
+    const report = structuredClone(fixture)
+    const detail = report.details[0]
+    detail.comparison_reason = `prefix\nchanged`
+    detail.attributed_cause = 'x'.repeat(129)
+    detail.uncertainty = { note: 'hidden' }
+    detail.observed_difference = { prompt: 'SECRET PROMPT', key: 'sk-secret' }
+    detail.prompt = 'SECRET PROMPT'
+    detail.api_key = 'sk-secret'
+    const rejected = sanitizePromptCacheReport(report)
+    expect(rejected.details[0]).toMatchObject({
+      comparison_reason: null,
+      attributed_cause: null,
+      uncertainty: null,
+      observed_difference: null,
+    })
+    expect(rejected.details[0]).not.toHaveProperty('prompt')
+    expect(rejected.details[0]).not.toHaveProperty('api_key')
+    expect(JSON.stringify(rejected.details[0])).not.toContain('SECRET PROMPT')
+    expect(JSON.stringify(rejected.details[0])).not.toContain('sk-secret')
+
+    delete detail.comparison_reason
+    delete detail.attributed_cause
+    delete detail.uncertainty
+    delete detail.observed_difference
+    const missing = sanitizePromptCacheReport(report)
+    expect(missing.details[0]).toMatchObject({
+      comparison_reason: null,
+      attributed_cause: null,
+      uncertainty: null,
+      observed_difference: null,
+    })
+  })
+
+  test('rejects a comma-separated session_id instead of one selection', async () => {
+    const calls: unknown[][] = []
+    setQueryReportDatabaseTestImpl(
+      async (querySql: string, values: unknown) => {
+        calls.push([querySql, values])
+        return { rows: [{ report: fixture }] }
+      }
+    )
+    process.env.PROMPT_CACHE_REPORT_SQL = await writeSqlFile(
+      tmpdir(),
+      'select $1::jsonb as report;\n'
+    )
+    const rejected = await request(
+      '/api/shell/reports/prompt-cache?since=2026-12-15T12:00:00.000Z&until=2026-12-16T12:00:00.000Z&environment=litellm-alpha&session_id=sess-a,sess-b'
+    )
+    expect(rejected.status).toBe(400)
+    expect(rejected.body).toBe('{"error":"invalid_filter"}')
+    expect(calls).toEqual([])
+
+    const accepted = await request(
+      '/api/shell/reports/prompt-cache?since=2026-12-15T12:00:00.000Z&until=2026-12-16T12:00:00.000Z&environment=litellm-alpha&session_id=sess-1'
+    )
+    expect(accepted.status).toBe(200)
+    expect(calls).toHaveLength(1)
+    const values = calls[0]?.[1]
+    expect(Array.isArray(values)).toBe(true)
+    const forwarded = JSON.parse(String((values as unknown[])[0])) as {
+      session_id?: string
+    }
+    expect(forwarded.session_id).toBe('sess-1')
+    expect(forwarded.session_id).not.toContain(',')
   })
 
   test('keeps measured counts, null tokens, and in-range ratios', () => {
