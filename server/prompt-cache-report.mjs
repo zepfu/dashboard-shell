@@ -30,9 +30,11 @@ const ALLOWED_PARAMETERS = new Set([
   'environment',
   'details',
   'limit',
+  'group_limit',
   ...OPTIONAL_FILTERS,
   ...INTEGER_FILTERS,
 ])
+const GROUP_REF_PATTERN = /^[0-9a-f]{32}$/
 const COMPLETENESS_VALUES = new Set(['complete', 'truncated', 'gapped'])
 const ROUTE_FLAGS = ['paid', 'free', 'direct', 'aliased', 'codex_via_grok']
 const TOKEN_COUNT_FIELDS = ['input_tokens', 'cached_tokens', 'write_tokens']
@@ -47,6 +49,7 @@ const SUMMARY_FIELDS = [
   'groups_returned',
   'details_total',
   'details_returned',
+  'conflict_attempts',
   'prefix_change_measured',
   'unexplained_prefix_changes',
 ]
@@ -137,6 +140,11 @@ export function parsePromptCacheFilters(searchParams) {
 
   filter.details = details
   filter.limit = limit
+  if (searchParams.has('group_limit')) {
+    const parsed = parseBoundedInteger(searchParams.get('group_limit'), 1, 2000)
+    if (parsed === null) return invalidFilter()
+    filter.group_limit = parsed
+  }
   for (const key of INTEGER_FILTERS) {
     if (!searchParams.has(key)) continue
     const parsed = parseBoundedInteger(
@@ -232,6 +240,19 @@ function finiteOrNull(value) {
 
 function stringOrNull(value) {
   return typeof value === 'string' || value === null ? value : null
+}
+
+function groupRefOrNull(value) {
+  return typeof value === 'string' && GROUP_REF_PATTERN.test(value)
+    ? value
+    : null
+}
+
+function shortStringOrNull(value) {
+  if (typeof value !== 'string') return null
+  if (value.length < 1 || value.length > MAX_SHORT_STRING_LENGTH) return null
+  if (CONTROL_CHARACTER.test(value)) return null
+  return value
 }
 
 function booleanOrNull(value) {
@@ -346,7 +367,7 @@ function sanitizeGroup(source, gaps) {
     alias: stringOrNull(source.alias),
     account_scope: stringOrNull(source.account_scope),
     revision: stringOrNull(source.revision),
-    group_ref: stringOrNull(source.group_ref),
+    group_ref: groupRefOrNull(source.group_ref),
     estimate_quality: stringOrNull(source.estimate_quality),
     attempts: finiteOrNull(source.attempts),
     measured,
@@ -380,7 +401,7 @@ function sanitizeDetail(source) {
   }
   return {
     call_id: stringOrNull(source.call_id),
-    group_ref: stringOrNull(source.group_ref),
+    group_ref: groupRefOrNull(source.group_ref),
     attempt_id: stringOrNull(source.attempt_id),
     predecessor_call_id: stringOrNull(source.predecessor_call_id),
     session_id: stringOrNull(source.session_id),
@@ -421,6 +442,15 @@ function sanitizeProducerGap(gap) {
 function sanitizeStringList(value) {
   if (!Array.isArray(value)) return []
   return sanitizeShortStrings(value)
+}
+
+function sanitizeGroupReference(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return {
+    algorithm: shortStringOrNull(value.algorithm),
+    join: shortStringOrNull(value.join),
+    fields: sanitizeStringList(value.fields),
+  }
 }
 
 function sanitizeCoverage(source, gaps) {
@@ -489,6 +519,7 @@ function sanitizeCoverage(source, gaps) {
     scanned_in_window: finiteOrNull(coverage.scanned_in_window),
     counted_sends: finiteOrNull(coverage.counted_sends),
     predecessor_context_rows: finiteOrNull(coverage.predecessor_context_rows),
+    group_reference: sanitizeGroupReference(coverage.group_reference),
     ordinary_baseline_workloads: ordinaryBaseline,
     excluded_from_ordinary_baseline: sanitizeStringList(
       coverage.excluded_from_ordinary_baseline
