@@ -85,7 +85,7 @@ describe('S1-11 — buildTopModels falls back to total_p95_ms', () => {
 })
 
 function cacheUsageRow(overrides: Partial<UsageReportRow>): UsageReportRow {
-  return {
+  const row = {
     provider: 'anthropic',
     model: 'claude',
     repository: 'repo',
@@ -97,6 +97,10 @@ function cacheUsageRow(overrides: Partial<UsageReportRow>): UsageReportRow {
     usd_cost: 0,
     ...overrides,
   } as UsageReportRow
+  if (!('token_cache_measured_input' in overrides)) {
+    row.token_cache_measured_input = row.token_in
+  }
+  return row
 }
 
 describe('ledger cache reuse uses measured reads only', () => {
@@ -318,6 +322,32 @@ describe('ledger cache reuse uses measured reads only', () => {
     expect(row?.repositoryChildren?.map((child) => child.cache_writes)).toEqual(
       expect.arrayContaining([5, null])
     )
+  })
+
+  test('cache percent uses measured cache input instead of general token_in', () => {
+    const [row] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          token_in: 200,
+          token_cache_measured_input: 20,
+          token_cache_input: 10,
+          token_cache_creation: 30,
+        }),
+      ],
+      []
+    )
+    expect(row?.tokens_in).toBe(200)
+    expect(row?.cache_pct).toBe(cachePctFromTokens(10, 20))
+    expect(row?.cache_pct).not.toBe(cachePctFromTokens(10, 200))
+    expect(row?.cache_toks).toBe(10)
+    expect(row?.cache_writes).toBe(30)
+    expect(row?.repositoryChildren[0]?.tokens_in).toBe(200)
+    expect(row?.repositoryChildren[0]?.cache_pct).toBe(
+      cachePctFromTokens(10, 20)
+    )
+    expect(row?.repositoryChildren[0]?.cache_toks).toBe(10)
   })
 })
 
