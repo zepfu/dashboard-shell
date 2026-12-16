@@ -21,13 +21,20 @@ export interface ProviderCurrentStats {
 export const BURN_DAILY_HOT_THRESHOLD_USD = 100
 
 function summedCachePercent(rows: readonly ModelRow[]): number | null {
+  if (rows.length === 0) return null
   let cached = 0
   let input = 0
   for (const row of rows) {
     const tokensIn = row.tokens_in
     const cacheToks = row.cache_toks
-    if (typeof tokensIn !== 'number' || !Number.isFinite(tokensIn)) continue
-    if (typeof cacheToks !== 'number' || !Number.isFinite(cacheToks)) continue
+    if (typeof tokensIn !== 'number' || !Number.isFinite(tokensIn)) return null
+    if (
+      typeof cacheToks !== 'number' ||
+      !Number.isFinite(cacheToks) ||
+      cacheToks < 0
+    ) {
+      return null
+    }
     input += tokensIn
     cached += cacheToks
   }

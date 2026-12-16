@@ -572,6 +572,16 @@ test('provider cache percent sums tokens instead of averaging percents', () => {
     1
   )[0]
   expect(measuredZero?.avgCachePct).toBe(0)
+
+  const missingRead = buildCurrentStats(
+    ['openai'],
+    [
+      makeRow('openai', 1, { tokens_in: 10, cache_toks: 0 }),
+      makeRow('openai', 1, { tokens_in: 10, cache_toks: undefined }),
+    ],
+    1
+  )[0]
+  expect(missingRead?.avgCachePct).toBeNull()
 })
 
 // ---------------------------------------------------------------------------
