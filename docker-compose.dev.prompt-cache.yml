@@ -1,0 +1,9 @@
+# Apply this overlay only when the host SQL file exists:
+#   docker compose -f docker-compose.dev.yml -f docker-compose.dev.prompt-cache.yml up -d dashboard-shell-reports-dev
+# The image command stays `node server/report-service.mjs`.
+services:
+  dashboard-shell-reports-dev:
+    environment:
+      PROMPT_CACHE_REPORT_SQL: /opt/litellm/prompt_cache_report.sql
+    volumes:
+      - ${PROMPT_CACHE_REPORT_SQL_HOST:-/home/zepfu/projects/litellm/scripts/prompt_cache_report.sql}:/opt/litellm/prompt_cache_report.sql:ro

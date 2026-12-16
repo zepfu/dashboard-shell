@@ -55,15 +55,17 @@ evidence gap. It does not include raw prompts or keys.
 
 ## Install
 
-Install is this overlay, `docker-compose.prompt-cache.yml`, plus
-`PROMPT_CACHE_REPORT_SQL`. The overlay points that variable at
+Install uses `PROMPT_CACHE_REPORT_SQL` and the matching overlay. Both
+overlays apply only when the host SQL file exists.
+`docker-compose.prompt-cache.yml` targets `dashboard-shell-reports`.
+`docker-compose.dev.prompt-cache.yml` targets
+`dashboard-shell-reports-dev`. Each sets `PROMPT_CACHE_REPORT_SQL` to
 `/opt/litellm/prompt_cache_report.sql` and bind-mounts the host file
-read-only. Paths under `/.workspace/` or a worktree are rejected. Apply
-the overlay only when that host file exists:
+read-only. Paths under `/.workspace/` or a worktree are rejected.
 
 ```text
 docker compose -f docker-compose.yml -f docker-compose.prompt-cache.yml up -d dashboard-shell-reports
-docker compose -f docker-compose.dev.yml -f docker-compose.prompt-cache.yml up -d dashboard-shell-reports
+docker compose -f docker-compose.dev.yml -f docker-compose.dev.prompt-cache.yml up -d dashboard-shell-reports-dev
 ```
 
 The image command stays `node server/report-service.mjs`.
