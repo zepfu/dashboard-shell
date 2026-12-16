@@ -20,8 +20,12 @@ const fixturePath = fileURLToPath(
 )
 const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as {
   groups: Array<Record<string, unknown>>
+  summary: Record<string, number | null>
   details: Array<Record<string, unknown>>
-  coverage: Record<string, unknown>
+  coverage: {
+    gaps: Array<Record<string, unknown>>
+    [key: string]: unknown
+  }
   schema_version: number
   since: string
   until: string
@@ -262,7 +266,7 @@ describe('prompt cache report API', () => {
     const poisoned = structuredClone(fixture)
     poisoned.details[0].prompt = 'SECRET PROMPT'
     poisoned.details[0].api_key = 'sk-secret'
-    poisoned.details[0].attempt_id = 'att-secret'
+    poisoned.details[0].attempt_id = 'attempt-public'
     poisoned.details[0].trace_id = 'tr-secret'
     poisoned.details[0].field_changes = ['toolset']
     poisoned.details[0].cause = 'hidden cause'
@@ -286,11 +290,14 @@ describe('prompt cache report API', () => {
     expect(sanitized.groups[0]).not.toHaveProperty('cost_basis')
     expect(sanitized.coverage.completeness).toBe('gapped')
     expect(sanitized.coverage).not.toHaveProperty('truncated')
-    expect(sanitized.coverage.gaps).toEqual([{ kind: 'null_start_time' }])
+    expect(sanitized.coverage.gaps).toEqual([
+      { kind: 'null_start_time', count: 1 },
+    ])
     expect(sanitized.coverage.gaps[0]).not.toHaveProperty('call_id')
     expect(sanitized.coverage.gaps[0]).not.toHaveProperty('session_id')
     expect(sanitized.coverage.ordinary_baseline_workloads).toEqual(['ordinary'])
     expect(sanitized.details[0]?.call_id).toBe('call-9')
+    expect(sanitized.details[0]?.attempt_id).toBe('attempt-public')
     expect(sanitized.details[0]?.predecessor_call_id).toBe('call-8')
     expect(sanitized.details[0]?.settings_changed).toEqual(['toolset'])
     expect(sanitized.details[0]?.evidence_limits).toContain('no_raw_content')
@@ -300,8 +307,107 @@ describe('prompt cache report API', () => {
     expect(body).not.toContain('hidden cause')
     expect(sanitized.details[0]).not.toHaveProperty('prompt')
     expect(sanitized.details[0]).not.toHaveProperty('api_key')
-    expect(sanitized.details[0]).not.toHaveProperty('attempt_id')
+    expect(sanitized.details[0]).not.toHaveProperty('trace_id')
     expect(sanitized.details[0]).not.toHaveProperty('counts')
+  })
+
+  test('round-trips published summary, attempt id, and gap counts', () => {
+    const expected = structuredClone(fixture)
+    const publishedGap = expected.coverage.gaps[0]
+    delete publishedGap?.call_id
+    delete publishedGap?.session_id
+    const sanitized = sanitizePromptCacheReport(fixture)
+    expect(sanitized).toEqual(expected)
+    expect(sanitized.groups[0]?.history_reason).toBeNull()
+    expect(sanitized.groups[0]?.prefix_change_measured).toBe(2)
+    expect(sanitized.groups[1]?.prefix_change_measured).toBeNull()
+    expect(sanitized.groups[1]?.unexplained_prefix_changes).toBeNull()
+    expect(sanitized.summary).toMatchObject({
+      attempts: 11,
+      measured: 7,
+      prefix_change_measured: 2,
+      unexplained_prefix_changes: 1,
+    })
+    expect(sanitized.details[0]).toMatchObject({
+      call_id: 'call-9',
+      attempt_id: 'attempt-9',
+    })
+    expect(sanitized.coverage.gaps).toEqual([
+      { kind: 'null_start_time', count: 1 },
+    ])
+    expect(JSON.stringify(sanitized)).not.toContain('call-1')
+    expect(JSON.stringify(sanitized)).not.toContain('select ')
+    expect(JSON.stringify(sanitized)).not.toContain('prompt_cache_report')
+
+    const report = structuredClone(fixture)
+    delete report.summary
+    const absent = sanitizePromptCacheReport(report)
+    expect(absent.summary).toBeNull()
+    expect(absent.coverage.gaps).toEqual([
+      { kind: 'null_start_time', count: 1 },
+    ])
+
+    report.summary = null
+    const nullSummary = sanitizePromptCacheReport(report)
+    expect(nullSummary.summary).toBeNull()
+    expect(nullSummary.coverage.gaps).not.toContainEqual({
+      kind: 'summary_rejected',
+    })
+
+    report.summary = ['not-an-object']
+    const rejected = sanitizePromptCacheReport(report)
+    expect(rejected.summary).toBeNull()
+    expect(rejected.coverage.gaps).toEqual([
+      { kind: 'null_start_time', count: 1 },
+      { kind: 'summary_rejected' },
+    ])
+
+    report.summary = {
+      attempts: null,
+      measured: 3,
+      prefix_change_measured: null,
+    }
+    const partial = sanitizePromptCacheReport(report)
+    expect(partial.summary).toMatchObject({
+      attempts: null,
+      measured: 3,
+      hits: null,
+      misses: null,
+      unknown: null,
+      ineligible: null,
+      groups_total: null,
+      groups_returned: null,
+      details_total: null,
+      details_returned: null,
+      prefix_change_measured: null,
+      unexplained_prefix_changes: null,
+    })
+    expect(partial.summary?.attempts).not.toBe(0)
+    expect(partial.summary?.hits).not.toBe(0)
+    expect(partial.summary?.prefix_change_measured).not.toBe(0)
+    expect(partial.summary?.unexplained_prefix_changes).not.toBe(0)
+
+    report.summary = structuredClone(fixture.summary)
+    report.coverage.gaps = [
+      {
+        kind: 'null_start_time',
+        count: 4,
+        call_id: 'call-hidden',
+        session_id: 'sess-hidden',
+      },
+      { kind: 'missing_bounds' },
+      { kind: 'bad_count', count: 1.5, call_id: 'call-fraction' },
+    ]
+    const mixed = sanitizePromptCacheReport(report)
+    expect(mixed.coverage.gaps).toEqual([
+      { kind: 'null_start_time', count: 4 },
+      { kind: 'missing_bounds' },
+      { kind: 'bad_count' },
+    ])
+    expect(JSON.stringify(mixed.coverage.gaps)).not.toContain('call_id')
+    expect(JSON.stringify(mixed.coverage.gaps)).not.toContain('session_id')
+    expect(JSON.stringify(mixed.coverage.gaps)).not.toContain('call-hidden')
+    expect(JSON.stringify(mixed.coverage.gaps)).not.toContain('call-fraction')
   })
 
   test('keeps measured counts, null tokens, and in-range ratios', () => {
