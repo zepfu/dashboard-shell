@@ -145,6 +145,7 @@ test('D1-498 aggregate metrics retain Anthropic health contributions', () => {
     token_in: 1200,
     token_out: 600,
     token_cache_input: 40,
+    token_cache_measured_input: 30,
     token_cache_creation: 20,
     token_reasoning_reported: 10,
     token_reasoning_estimated: 5,
@@ -202,6 +203,7 @@ function summaryWith(
     token_in: 0,
     token_out: 0,
     token_cache_input: 0,
+    token_cache_measured_input: 0,
     token_cache_creation: 0,
     token_reasoning_reported: 0,
     token_reasoning_estimated: 0,
@@ -312,6 +314,31 @@ test('mixed provider token totals keep the measured sum and stay partial', () =>
   })
   expect(metrics.token_coverage.tokens_in).not.toBe('complete')
   expect(metrics.token_coverage.cache_creation).not.toBe('complete')
+})
+
+test('tokens_in stays the general token_in when measured cache input differs', () => {
+  const metrics = buildProviderMetrics(
+    'openai',
+    [],
+    [
+      usageRow({
+        token_in: 200,
+        token_cache_measured_input: 20,
+      }),
+    ]
+  )
+  expect(metrics.tokens_in).toBe(200)
+  expect(metrics.tokens_in).not.toBe(20)
+
+  const aggregate = buildAggregateMetrics(
+    [],
+    summaryWith({
+      token_in: 200,
+      token_cache_measured_input: 20,
+    })
+  )
+  expect(aggregate.tokens_in).toBe(200)
+  expect(aggregate.tokens_in).not.toBe(20)
 })
 
 test('aggregate summary token totals do not coerce missing values to zero', () => {

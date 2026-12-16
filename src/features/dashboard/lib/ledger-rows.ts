@@ -143,11 +143,13 @@ export function buildModelRows(
   // 15-B.2: normalise via canonicalProvider so 'google' rows in report.rows
   // always key as 'google' (not 'gemini'), matching providerStatusUsage keys.
   //
-  // Cache percent is read tokens / input tokens. Cache writes stay separate
-  // and are not added into cache_toks or cache_pct. A missing read or input
-  // on any contributing row leaves both cache_toks and cache_pct unpublished.
-  // One missing write makes the accumulated write total null. An explicit 0
-  // read or write stays 0. Missing input is not coerced to 0.
+  // Cache percent is read tokens / token_cache_measured_input. Cache writes
+  // stay separate and are not added into cache_toks or cache_pct. A missing
+  // read or measured input on any contributing row leaves both cache_toks and
+  // cache_pct unpublished. token_in stays the displayed input total and is
+  // not that denominator. One missing write makes the accumulated write total
+  // null. An explicit 0 read or write stays 0. Missing measured input is not
+  // coerced to 0.
   // 26-Bundle (operator F#12): extend per-key accumulator with cache_miss and
   // reasoning fields so they can be surfaced in the new ledger columns.
   const tokensByKey = new Map<
@@ -159,6 +161,8 @@ export function buildModelRows(
       cache_input: number | null
       /** null means at least one contributing row lacked a measured write. */
       cache_creation: number | null
+      /** Sum of token_cache_measured_input. Not the general token_in total. */
+      measured_input?: number
       input_covered: boolean
       cache_miss_usd: number
       reasoning_reported: number
@@ -174,6 +178,8 @@ export function buildModelRows(
     const existing = tokensByKey.get(key)
     const read = measuredNonNegative(r.token_cache_input)
     const write = measuredNonNegative(r.token_cache_creation)
+    const measuredInput = r.token_cache_measured_input
+    const inputCovered = hasMeasuredInput(measuredInput)
     const cm_usd = r.cache_miss_usd_cost ?? 0
     const rr = r.token_reasoning_reported ?? 0
     const re = r.token_reasoning_estimated ?? 0
@@ -184,7 +190,8 @@ export function buildModelRows(
         token_out: r.token_out ?? undefined,
         cache_input: read === undefined ? null : read,
         cache_creation: write === undefined ? null : write,
-        input_covered: hasMeasuredInput(r.token_in),
+        measured_input: inputCovered ? (measuredInput ?? undefined) : undefined,
+        input_covered: inputCovered,
         cache_miss_usd: cm_usd,
         reasoning_reported: rr,
         reasoning_estimated: re,
@@ -201,7 +208,11 @@ export function buildModelRows(
         existing.cache_creation,
         r.token_cache_creation
       )
-      if (!hasMeasuredInput(r.token_in)) existing.input_covered = false
+      existing.measured_input = addMeasuredValue(
+        existing.measured_input,
+        measuredInput
+      )
+      if (!inputCovered) existing.input_covered = false
       existing.cache_miss_usd += cm_usd
       existing.reasoning_reported += rr
       existing.reasoning_estimated += re
@@ -272,6 +283,7 @@ export function buildModelRows(
   }
 
   const repositoryChildrenByKey = new Map<string, Map<string, ModelRow>>()
+  const measuredCacheInputByChild = new Map<ModelRow, number | undefined>()
   for (const r of usageRows) {
     const m = (r.model ?? '').toLowerCase()
     const p = canonicalProvider(r.provider ?? '')
@@ -282,7 +294,8 @@ export function buildModelRows(
     const existing = repoMap.get(repo)
     const read = measuredNonNegative(r.token_cache_input)
     const write = measuredNonNegative(r.token_cache_creation)
-    const inputCovered = hasMeasuredInput(r.token_in)
+    const measuredInput = r.token_cache_measured_input
+    const inputCovered = hasMeasuredInput(measuredInput)
     const cacheMissUsd = r.cache_miss_usd_cost ?? 0
     const cost = r.usd_cost
     const cacheMissPct =
@@ -294,7 +307,7 @@ export function buildModelRows(
     const coveredRead = read !== undefined && inputCovered ? read : undefined
 
     if (existing === undefined) {
-      repoMap.set(repo, {
+      const child: ModelRow = {
         model: repo,
         provider: p,
         tokens_in: r.token_in ?? undefined,
@@ -307,7 +320,7 @@ export function buildModelRows(
         cost_usd: cost ?? null,
         cache_pct:
           coveredRead !== undefined
-            ? cachePctFromTokens(coveredRead, r.token_in)
+            ? cachePctFromTokens(coveredRead, measuredInput)
             : undefined,
         cache_miss_pct: cacheMissPct,
         cache_miss_usd_cost: cacheMissUsd > 0 ? cacheMissUsd : undefined,
@@ -324,9 +337,15 @@ export function buildModelRows(
           r.token_total ?? 0,
         ],
         sparkBuckets: sparkBucketsByRepositoryKey.get(`${modelKey}::${repo}`),
-      })
+      }
+      measuredCacheInputByChild.set(
+        child,
+        inputCovered ? (measuredInput ?? undefined) : undefined
+      )
+      repoMap.set(repo, child)
     } else {
-      const priorInputCovered = hasMeasuredInput(existing.tokens_in)
+      const priorMeasured = measuredCacheInputByChild.get(existing)
+      const priorInputCovered = hasMeasuredInput(priorMeasured)
       existing.tokens_in = addMeasuredValue(existing.tokens_in, r.token_in)
       existing.tokens_out = addMeasuredValue(existing.tokens_out, r.token_out)
       existing.requests += r.traces ?? 0
@@ -362,6 +381,11 @@ export function buildModelRows(
           )
         : null
       existing.cache_toks = coveredReads === null ? undefined : coveredReads
+      const nextMeasured = addMeasuredValue(priorMeasured, measuredInput)
+      measuredCacheInputByChild.set(
+        existing,
+        mergedInputCovered ? nextMeasured : undefined
+      )
       existing.cache_writes = addCoveredNonNegative(
         existing.cache_writes ?? null,
         r.token_cache_creation
@@ -382,7 +406,7 @@ export function buildModelRows(
         sparkBucketsByRepositoryKey.get(repoSparkKey) ?? existing.sparkBuckets
       existing.cache_pct =
         existing.cache_toks !== undefined
-          ? cachePctFromTokens(existing.cache_toks, existing.tokens_in)
+          ? cachePctFromTokens(existing.cache_toks, nextMeasured)
           : undefined
       existing.cache_miss_pct =
         existing.cost_usd === null
@@ -475,7 +499,7 @@ export function buildModelRows(
     const cache_writes = tokenAgg?.cache_creation ?? null
     const cache_pct =
       reads !== undefined && tokenAgg !== undefined
-        ? cachePctFromTokens(reads, tokenAgg.token_in)
+        ? cachePctFromTokens(reads, tokenAgg.measured_input)
         : undefined
     const cache_miss_usd_cost =
       tokenAgg !== undefined ? tokenAgg.cache_miss_usd : undefined

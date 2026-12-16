@@ -388,6 +388,7 @@ export interface UsageReportRow
   token_in: number | null
   token_out: number | null
   token_cache_input: number | null
+  token_cache_measured_input: number | null
   token_cache_creation: number | null
   reasoning_tokens_sources: string | null
   token_reasoning_reported: number | null
@@ -548,6 +549,7 @@ export interface UsageReportSummary extends UsageReportConfigChangeFields {
   token_in: number | null
   token_out: number | null
   token_cache_input: number | null
+  token_cache_measured_input: number | null
   token_cache_creation: number | null
   token_reasoning_reported: number
   token_reasoning_estimated: number
@@ -1965,6 +1967,7 @@ const USAGE_REPORT_ROW_CHECK_NUMBERS = [
   'token_in',
   'token_out',
   'token_cache_input',
+  'token_cache_measured_input',
   'token_cache_creation',
   'token_reasoning_reported',
   'token_reasoning_estimated',
@@ -1979,6 +1982,7 @@ const USAGE_REPORT_SUMMARY_CHECK_NULLABLE_NUMBERS = [
   'token_in',
   'token_out',
   'token_cache_input',
+  'token_cache_measured_input',
   'token_cache_creation',
   'usd_cost',
 ] as const

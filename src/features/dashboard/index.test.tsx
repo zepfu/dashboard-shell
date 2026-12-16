@@ -184,6 +184,7 @@ const MOCK_REPORT: UsageReportResponse = {
     token_in: 1_000,
     token_out: 500,
     token_cache_input: 0,
+    token_cache_measured_input: 0,
     token_cache_creation: 0,
     token_reasoning_reported: 0,
     token_reasoning_estimated: 0,
