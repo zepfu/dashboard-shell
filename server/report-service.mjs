@@ -633,7 +633,9 @@ const TOKEN_TREND_SUMMARY_RAW_SUBQUERY_KEYS = [
 ]
 const USAGE_TOKEN_TREND_SUMMARY_CACHE_SCOPE = 'usage-token-trend-summary-v6'
 const USAGE_QUOTA_HISTORY_CACHE_SCOPE = 'usage-quota-history-v2'
-export const USAGE_REPORT_CACHE_SCOPE = 'usage-v2'
+// usage-v3 stores the measured/general token split. Historical usage-v2
+// entries stay under v14 and are not scanned or flushed.
+export const USAGE_REPORT_CACHE_SCOPE = 'usage-v3'
 
 const QUOTA_VELOCITY_SEGMENT_COUNT = 100
 const QUOTA_ESTIMATOR_LAG_MINUTES = [0, 1, 5, 10, 30, 60]

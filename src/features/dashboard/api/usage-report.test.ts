@@ -1,5 +1,6 @@
 import { http, HttpResponse } from 'msw'
 import { expectTypeOf } from 'vitest'
+import { buildReportCacheIdentity } from '../../../../server/report-cache-identity.mjs'
 import {
   EMPTY_QUOTA_ACCOUNT_REF as SERVER_EMPTY_QUOTA_ACCOUNT_REF,
   quotaAccountRefFromAccountHash,
@@ -1317,6 +1318,96 @@ describe('test_fetchers_validate_metadata_summary_firstrow', () => {
     expect(report.rows[0]?.token_cache_creation).toBeNull()
     expect(report.rows[0]?.token_in).not.toBe(0)
     expect(report.rows[0]?.token_cache_input).not.toBe(0)
+  })
+
+  test('accepts an old usage payload without measured input and separates usage-v3 keys from usage-v2', async () => {
+    const payload = minimalUsageReportPayload() as {
+      summary: Record<string, unknown>
+      rows: Array<Record<string, unknown>>
+    }
+    delete payload.summary.token_cache_measured_input
+    payload.summary.token_in = 200
+    payload.rows = [
+      {
+        bucket: '2026-05-20',
+        traces: 1,
+        token_in: 200,
+        token_total: 200,
+      },
+    ]
+
+    server.use(
+      http.get('/api/shell/reports/usage', () => HttpResponse.json(payload))
+    )
+
+    const report = await fetchUsageReport({
+      from: '2026-05-20',
+      to: '2026-05-21',
+      grain: 'day',
+    })
+
+    expect(report.summary.token_in).toBe(200)
+    expect('token_cache_measured_input' in report.summary).toBe(false)
+    expect(report.rows[0]?.token_in).toBe(200)
+    expect('token_cache_measured_input' in (report.rows[0] ?? {})).toBe(false)
+
+    payload.summary.token_cache_measured_input = 20
+    payload.rows[0].token_cache_measured_input = 20
+    server.use(
+      http.get('/api/shell/reports/usage', () => HttpResponse.json(payload))
+    )
+    const current = await fetchUsageReport({
+      from: '2026-05-20',
+      to: '2026-05-21',
+      grain: 'day',
+    })
+    expect(current.summary.token_in).toBe(200)
+    expect(current.summary.token_cache_measured_input).toBe(20)
+    expect(current.summary.token_cache_measured_input).not.toBe(
+      current.summary.token_in
+    )
+    expect(current.rows[0]?.token_in).toBe(200)
+    expect(current.rows[0]?.token_cache_measured_input).toBe(20)
+    expect(current.rows[0]?.token_cache_measured_input).not.toBe(
+      current.rows[0]?.token_in
+    )
+
+    payload.summary.token_cache_measured_input = null
+    payload.rows[0].token_cache_measured_input = null
+    server.use(
+      http.get('/api/shell/reports/usage', () => HttpResponse.json(payload))
+    )
+    const nullable = await fetchUsageReport({
+      from: '2026-05-20',
+      to: '2026-05-21',
+      grain: 'day',
+    })
+    expect(nullable.summary.token_cache_measured_input).toBeNull()
+    expect(nullable.rows[0]?.token_cache_measured_input).toBeNull()
+
+    payload.summary.token_cache_measured_input = '20'
+    server.use(
+      http.get('/api/shell/reports/usage', () => HttpResponse.json(payload))
+    )
+    await expect(
+      fetchUsageReport({
+        from: '2026-05-20',
+        to: '2026-05-21',
+        grain: 'day',
+      })
+    ).rejects.toThrow('Invalid usage report summary.token_cache_measured_input')
+
+    const params = new URLSearchParams({
+      from: '2026-05-20',
+      to: '2026-05-21',
+    })
+    const live = buildReportCacheIdentity('usage-v3', params)
+    const historical = buildReportCacheIdentity('usage-v2', params)
+    expect(live.cacheKey).not.toBe(historical.cacheKey)
+    expect(live.cacheKey).toMatch(
+      /^dashboard-shell:reports:v14:usage-v3:[a-f0-9]{64}$/
+    )
+    expect(historical.cacheKey).toContain(':v14:usage-v2:')
   })
 
   test('fetchUsageReportTokenTrendSummary rejects malformed metadata', async () => {

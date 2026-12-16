@@ -1967,7 +1967,6 @@ const USAGE_REPORT_ROW_CHECK_NUMBERS = [
   'token_in',
   'token_out',
   'token_cache_input',
-  'token_cache_measured_input',
   'token_cache_creation',
   'token_reasoning_reported',
   'token_reasoning_estimated',
@@ -1982,10 +1981,13 @@ const USAGE_REPORT_SUMMARY_CHECK_NULLABLE_NUMBERS = [
   'token_in',
   'token_out',
   'token_cache_input',
-  'token_cache_measured_input',
   'token_cache_creation',
   'usd_cost',
 ] as const
+
+// Cached usage-v2 summaries and rows omit this field. A present value is still
+// number or null and is not filled from token_in.
+const USAGE_REPORT_MEASURED_INPUT_FIELD = 'token_cache_measured_input' as const
 
 const USAGE_REPORT_ROW_CHECK_STRINGS = [
   'provider',
@@ -2190,6 +2192,12 @@ function assertUsageReportSummary(summary: unknown): void {
       assertNullableNumber(record[key], `usage report summary.${key}`)
     }
   }
+  if (USAGE_REPORT_MEASURED_INPUT_FIELD in record) {
+    assertNullableNumber(
+      record[USAGE_REPORT_MEASURED_INPUT_FIELD],
+      `usage report summary.${USAGE_REPORT_MEASURED_INPUT_FIELD}`
+    )
+  }
 }
 
 function assertUsageReportRowShape(row: unknown, index: number): void {
@@ -2225,6 +2233,12 @@ function assertUsageReportRowShape(row: unknown, index: number): void {
     if (typeof value !== 'number') {
       throw new Error(`Invalid usage report rows[${index}].${key}`)
     }
+  }
+  if (USAGE_REPORT_MEASURED_INPUT_FIELD in record) {
+    assertNullableNumber(
+      record[USAGE_REPORT_MEASURED_INPUT_FIELD],
+      `usage report rows[${index}].${USAGE_REPORT_MEASURED_INPUT_FIELD}`
+    )
   }
 
   for (const key of USAGE_REPORT_ROW_CHECK_STRINGS) {

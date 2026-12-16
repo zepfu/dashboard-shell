@@ -7,6 +7,10 @@
  * project.
  */
 import { describe, expect, test } from 'vitest'
+import {
+  buildReportCacheIdentity,
+  isUsageReportCacheScope,
+} from './report-cache-identity.mjs'
 import * as reportServiceRuntime from './report-service'
 import {
   buildAegisPgBouncerAdminDatabaseUrl,
@@ -5315,8 +5319,25 @@ describe('D1-437 usage row serialization', () => {
     })
   })
 
-  test('test_usage_report_cache_scope_is_versioned_usage_v2', () => {
-    expect(USAGE_REPORT_CACHE_SCOPE).toBe('usage-v2')
+  test('test_usage_report_cache_scope_is_versioned_usage_v3', () => {
+    expect(USAGE_REPORT_CACHE_SCOPE).toBe('usage-v3')
+    expect(USAGE_REPORT_CACHE_SCOPE).not.toBe('usage-v2')
+    expect(isUsageReportCacheScope('usage-v2')).toBe(true)
+    expect(isUsageReportCacheScope(USAGE_REPORT_CACHE_SCOPE)).toBe(true)
+
+    const params = new URLSearchParams({
+      from: '2026-06-01',
+      to: '2026-06-06',
+    })
+    const live = buildReportCacheIdentity(USAGE_REPORT_CACHE_SCOPE, params)
+    const historical = buildReportCacheIdentity('usage-v2', params)
+    expect(live.cacheKey).not.toBe(historical.cacheKey)
+    expect(live.cacheKey).toMatch(
+      /^dashboard-shell:reports:v14:usage-v3:[a-f0-9]{64}$/
+    )
+    expect(historical.cacheKey).toMatch(
+      /^dashboard-shell:reports:v14:usage-v2:[a-f0-9]{64}$/
+    )
   })
 })
 
