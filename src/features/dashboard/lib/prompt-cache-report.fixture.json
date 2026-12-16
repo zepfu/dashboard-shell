@@ -6,19 +6,28 @@
   "groups": [
     {
       "provider": "muse",
-      "native_provider": "muse",
       "model": "muse-2",
-      "resolved_model": "muse-2",
-      "client_model": "alias-muse",
-      "alias": "alias-muse",
       "endpoint": "chat",
-      "route": "codex-via-grok",
+      "workload": "ordinary",
+      "workload_source": "trace",
+      "phase": "warm",
+      "first_followup": true,
+      "history_kind": "prefix",
+      "history_confidence": "high",
+      "attempt_class": "eligible",
+      "baseline": "prior_turn",
+      "scope_break": "none",
+      "route": {
+        "paid": true,
+        "free": false,
+        "direct": false,
+        "aliased": false,
+        "codex_via_grok": true
+      },
+      "alias": "alias-muse",
       "account_scope": "alpha",
       "revision": "rev-a",
-      "workload": "ordinary",
-      "phase": "warm",
-      "first_followup": "later",
-      "gap_class": "none",
+      "estimate_quality": "measured",
       "attempts": 4,
       "measured": 3,
       "hits": 2,
@@ -30,28 +39,43 @@
       "write_tokens": 40,
       "uncached_input_tokens": 750,
       "hit_rate": 0.6666666667,
+      "hit_rate_numerator": 2,
+      "hit_rate_denominator": 3,
       "token_reuse": 0.25,
+      "token_reuse_numerator": 250,
+      "token_reuse_denominator": 1000,
+      "prefix_change_measured": 0,
+      "unexplained_prefix_changes": 0,
       "latency_ms": 120,
-      "estimated_miss_cost": null,
-      "cost_basis": null,
-      "unexplained_prefix_changes": null,
-      "prefix_change_measured": null
+      "latency_samples": 3,
+      "estimated_cost_usd": null,
+      "observed_cost_usd": null,
+      "price_basis": null
     },
     {
       "provider": "nous",
-      "native_provider": "nous",
       "model": "nous-free",
-      "resolved_model": "nous-free",
-      "client_model": "client-nous",
-      "alias": null,
       "endpoint": "chat",
-      "route": "direct",
+      "workload": "validation",
+      "workload_source": null,
+      "phase": "cold",
+      "first_followup": null,
+      "history_kind": null,
+      "history_confidence": null,
+      "attempt_class": "unknown",
+      "baseline": null,
+      "scope_break": "new",
+      "route": {
+        "paid": false,
+        "free": true,
+        "direct": true,
+        "aliased": false,
+        "codex_via_grok": false
+      },
+      "alias": null,
       "account_scope": "free",
       "revision": "rev-b",
-      "workload": "validation",
-      "phase": "cold",
-      "first_followup": "none",
-      "gap_class": "new",
+      "estimate_quality": null,
       "attempts": 2,
       "measured": 0,
       "hits": 0,
@@ -63,28 +87,43 @@
       "write_tokens": null,
       "uncached_input_tokens": null,
       "hit_rate": null,
+      "hit_rate_numerator": 0,
+      "hit_rate_denominator": 0,
       "token_reuse": null,
-      "latency_ms": null,
-      "estimated_miss_cost": null,
-      "cost_basis": null,
+      "token_reuse_numerator": null,
+      "token_reuse_denominator": null,
+      "prefix_change_measured": null,
       "unexplained_prefix_changes": null,
-      "prefix_change_measured": null
+      "latency_ms": null,
+      "latency_samples": null,
+      "estimated_cost_usd": null,
+      "observed_cost_usd": null,
+      "price_basis": null
     },
     {
       "provider": "grok",
-      "native_provider": "xai",
       "model": "grok-3",
-      "resolved_model": "grok-3",
-      "client_model": "grok",
-      "alias": "grok",
       "endpoint": "responses",
-      "route": "aliased",
+      "workload": "subagent",
+      "workload_source": "trace",
+      "phase": "post_compaction",
+      "first_followup": false,
+      "history_kind": "idle",
+      "history_confidence": "low",
+      "attempt_class": "eligible",
+      "baseline": "prior_turn",
+      "scope_break": "idle",
+      "route": {
+        "paid": true,
+        "free": false,
+        "direct": false,
+        "aliased": true,
+        "codex_via_grok": false
+      },
+      "alias": "grok",
       "account_scope": "paid",
       "revision": "rev-c",
-      "workload": "subagent",
-      "phase": "post_compaction",
-      "first_followup": "first_followup",
-      "gap_class": "idle",
+      "estimate_quality": "list",
       "attempts": 5,
       "measured": 4,
       "hits": 1,
@@ -96,44 +135,68 @@
       "write_tokens": 80,
       "uncached_input_tokens": 400,
       "hit_rate": 0.25,
+      "hit_rate_numerator": 1,
+      "hit_rate_denominator": 4,
       "token_reuse": 0,
-      "latency_ms": 800,
-      "estimated_miss_cost": 0.12,
-      "cost_basis": "published-list",
+      "token_reuse_numerator": 0,
+      "token_reuse_denominator": 400,
+      "prefix_change_measured": 1,
       "unexplained_prefix_changes": 1,
-      "prefix_change_measured": 1
+      "latency_ms": 800,
+      "latency_samples": 4,
+      "estimated_cost_usd": 0.12,
+      "observed_cost_usd": 0.1,
+      "price_basis": "published-list"
     }
   ],
   "details": [
     {
+      "call_id": "call-9",
+      "predecessor_call_id": "call-8",
       "session_id": "sess-1",
-      "attempt_id": "att-9",
-      "trace_id": "tr-9",
-      "provider": "muse",
-      "model": "muse-2",
-      "workload": "ordinary",
-      "phase": "warm",
-      "at": "2026-12-16T01:00:00.000Z",
       "gap_seconds": 120,
-      "predecessor": {
-        "attempt_id": "att-8",
-        "at": "2026-12-16T00:58:00.000Z"
-      },
-      "counts": {
+      "outcome": "miss",
+      "miss_reason": null,
+      "current": {
         "input_tokens": 100,
         "cached_tokens": 0,
         "write_tokens": 10,
         "uncached_input_tokens": 100
       },
-      "field_changes": ["toolset"],
-      "cause": null,
-      "evidence_gap": "miss reason not recorded"
+      "predecessor": {
+        "input_tokens": 80,
+        "cached_tokens": 40,
+        "write_tokens": 0,
+        "uncached_input_tokens": 40
+      },
+      "first_divergence_index": 12,
+      "settings_changed": true,
+      "route": {
+        "paid": true,
+        "free": false,
+        "direct": false,
+        "aliased": false,
+        "codex_via_grok": true
+      },
+      "timing": {
+        "start_time": "2026-12-16T01:00:00.000Z",
+        "predecessor_end_time": "2026-12-16T00:58:00.000Z"
+      },
+      "evidence_limits": ["miss reason not recorded"]
     }
   ],
   "coverage": {
     "completeness": "gapped",
-    "truncated": false,
-    "gaps": ["missing_counters"],
-    "sample_size": 11
+    "gaps": [
+      {
+        "kind": "missing_counters",
+        "call_id": "call-9",
+        "session_id": "sess-1"
+      }
+    ],
+    "truncation": {
+      "groups": false,
+      "details": false
+    }
   }
 }

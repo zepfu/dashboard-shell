@@ -8,21 +8,38 @@ export const TOKEN_REUSE_LABEL = 'Input-token reuse'
 
 export type PromptCacheCompleteness = 'complete' | 'truncated' | 'gapped'
 
+export type PromptCacheRouteFlag =
+  | 'direct'
+  | 'aliased'
+  | 'codex_via_grok'
+  | 'free'
+
+export interface PromptCacheRouteFlags {
+  paid: boolean | null
+  free: boolean | null
+  direct: boolean | null
+  aliased: boolean | null
+  codex_via_grok: boolean | null
+}
+
 export interface PromptCacheGroup {
   provider: string
-  native_provider: string
   model: string
-  resolved_model: string
-  client_model: string
-  alias: string | null
   endpoint: string
-  route: string | null
-  account_scope: string
-  revision: string
   workload: string
+  workload_source: string | null
   phase: string
-  first_followup: string | boolean | null
-  gap_class: string
+  first_followup: boolean | null
+  history_kind: string | null
+  history_confidence: string | null
+  attempt_class: string | null
+  baseline: string | null
+  scope_break: string | null
+  route: PromptCacheRouteFlags
+  alias: string | null
+  account_scope: string | null
+  revision: string | null
+  estimate_quality: string | null
   attempts: number
   measured: number
   hits: number
@@ -34,34 +51,50 @@ export interface PromptCacheGroup {
   write_tokens: number | null
   uncached_input_tokens: number | null
   hit_rate: number | null
+  hit_rate_numerator: number | null
+  hit_rate_denominator: number | null
   token_reuse: number | null
-  latency_ms: number | null
-  estimated_miss_cost: number | null
-  cost_basis: string | null
-  unexplained_prefix_changes: number | null
+  token_reuse_numerator: number | null
+  token_reuse_denominator: number | null
   prefix_change_measured: number | null
+  unexplained_prefix_changes: number | null
+  latency_ms: number | null
+  latency_samples: number | null
+  estimated_cost_usd: number | null
+  observed_cost_usd: number | null
+  price_basis: string | null
+}
+
+export interface PromptCacheTokenSnapshot {
+  input_tokens: number | null
+  cached_tokens: number | null
+  write_tokens: number | null
+  uncached_input_tokens: number | null
 }
 
 export interface PromptCacheDetail {
+  call_id: string
+  predecessor_call_id: string | null
   session_id: string
-  attempt_id: string
-  trace_id: string
-  provider: string
-  model: string
-  workload: string
-  phase: string
-  at: string
   gap_seconds: number | null
-  predecessor: { attempt_id: string; at: string } | null
-  counts: {
-    input_tokens: number | null
-    cached_tokens: number | null
-    write_tokens: number | null
-    uncached_input_tokens: number | null
+  outcome: string | null
+  miss_reason: string | null
+  current: PromptCacheTokenSnapshot
+  predecessor: PromptCacheTokenSnapshot | null
+  first_divergence_index: number | null
+  settings_changed: boolean | null
+  route: PromptCacheRouteFlags | null
+  timing: {
+    start_time: string | null
+    predecessor_end_time: string | null
   }
-  field_changes: string[]
-  cause: string | null
-  evidence_gap: string | null
+  evidence_limits: string[]
+}
+
+export interface PromptCacheCoverageGap {
+  kind: string
+  call_id: string | null
+  session_id: string | null
 }
 
 export interface PromptCacheReport {
@@ -73,9 +106,11 @@ export interface PromptCacheReport {
   details: PromptCacheDetail[]
   coverage: {
     completeness: PromptCacheCompleteness
-    truncated: boolean
-    gaps: string[]
-    sample_size: number
+    gaps: PromptCacheCoverageGap[]
+    truncation: {
+      groups: boolean
+      details: boolean
+    }
   }
 }
 
@@ -101,10 +136,10 @@ export interface PromptCacheGroupFilter {
   provider?: string
   model?: string
   endpoint?: string
-  route?: string
-  alias?: string
   workload?: string
   phase?: string
+  alias?: string
+  routeFlag?: PromptCacheRouteFlag
 }
 
 export type PromptCacheSampleClass =
@@ -122,14 +157,13 @@ const NULLABLE_SUM_FIELDS = [
   'prefix_change_measured',
 ] as const
 
-const FILTER_FIELDS = [
+const EQUAL_FILTER_FIELDS = [
   'provider',
   'model',
   'endpoint',
-  'route',
-  'alias',
   'workload',
   'phase',
+  'alias',
 ] as const
 
 type NullableSumField = (typeof NULLABLE_SUM_FIELDS)[number]
@@ -224,11 +258,16 @@ export function filterGroups<T extends PromptCacheGroup>(
   groups: readonly T[],
   filters: PromptCacheGroupFilter
 ): T[] {
-  const active = FILTER_FIELDS.filter((field) => isActiveFilter(filters[field]))
-  if (active.length === 0) return [...groups]
-  return groups.filter((group) =>
-    active.every((field) => group[field] === filters[field])
+  const active = EQUAL_FILTER_FIELDS.filter((field) =>
+    isActiveFilter(filters[field])
   )
+  const routeFlag = filters.routeFlag
+  if (active.length === 0 && routeFlag === undefined) return [...groups]
+  return groups.filter((group) => {
+    if (!active.every((field) => group[field] === filters[field])) return false
+    if (routeFlag !== undefined) return group.route[routeFlag] === true
+    return true
+  })
 }
 
 export function explainCacheSample(input: {
