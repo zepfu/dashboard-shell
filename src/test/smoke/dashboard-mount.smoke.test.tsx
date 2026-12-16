@@ -178,6 +178,13 @@ test('test_dashboard_mounts_with_populated_report', async () => {
     ),
     http.get('/api/shell/reports/quota-history', () =>
       HttpResponse.json({ rows: [] })
+    ),
+    http.get('/api/shell/reports/prompt-cache', () =>
+      HttpResponse.json({
+        schema_version: 1,
+        groups: [],
+        details: [],
+      })
     )
   )
 

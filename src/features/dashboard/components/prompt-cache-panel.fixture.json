@@ -7,6 +7,7 @@
       "alias": "alias-muse",
       "workload": "ordinary",
       "phase": "warm",
+      "baseline": true,
       "first_followup": false,
       "history_kind": "continuing",
       "route": {
@@ -45,6 +46,7 @@
       "alias": null,
       "workload": "validation",
       "phase": "cold",
+      "baseline": true,
       "first_followup": null,
       "history_kind": "new",
       "route": {
@@ -81,6 +83,7 @@
       "alias": "grok",
       "workload": "subagent",
       "phase": "post_compaction",
+      "baseline": true,
       "first_followup": true,
       "history_kind": "idle",
       "route": {

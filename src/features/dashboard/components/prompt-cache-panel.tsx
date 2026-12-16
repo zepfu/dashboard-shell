@@ -36,7 +36,9 @@ export interface PromptCacheGroup {
   workload: string
   phase: string
   attempt_class?: string | null
-  baseline?: string | null
+  baseline?: boolean | null
+  /** Stable drill-down scope. Absent means identity must be unique. */
+  group_ref?: string
   first_followup: boolean | null
   history_kind: string
   history_reason?: string | null
@@ -102,7 +104,9 @@ export interface PromptCacheDetail {
   workload?: string
   phase?: string
   attempt_class?: string | null
-  baseline?: string | null
+  baseline?: boolean | null
+  /** Stable drill-down scope. Absent means identity must be unique. */
+  group_ref?: string
   first_followup?: boolean | null
   history_kind?: string
   estimate_quality?: string | null
@@ -197,13 +201,14 @@ interface FilterState {
   routeFlag: string
   environment: string
   phase: string
+  baseline: string
   firstFollowup: string
   historyKind: string
 }
 
-function followupLabel(value: boolean | null | undefined): string {
-  if (value === true) return 'first follow-up'
-  if (value === false) return 'later'
+function booleanText(value: boolean | null | undefined): string {
+  if (value === true) return 'true'
+  if (value === false) return 'false'
   return 'unknown'
 }
 
@@ -336,6 +341,7 @@ function matchesBase(
     if (env !== null && env !== filters.environment) return false
   }
   if (filters.phase !== 'all' && group.phase !== filters.phase) return false
+  if (filters.baseline !== 'all' && group.baseline !== true) return false
   if (!matchesFollowup(group.first_followup, filters.firstFollowup))
     return false
   if (
@@ -380,6 +386,7 @@ function promptCacheRequestUrl(
     environment,
     workload,
     details: 'true',
+    limit: '200',
   })
   return `${PROMPT_CACHE_ENDPOINT}?${params.toString()}`
 }
@@ -486,14 +493,15 @@ async function fetchPromptCacheReport(
 }
 
 function mergePromptCacheReports(
-  reports: PromptCacheReport[]
+  reports: PromptCacheReport[],
+  requestedEnvironment: string
 ): PromptCacheReport {
-  const summary = reports.find((item) => item.summary !== undefined)?.summary
+  const summary = reports.length === 1 ? reports[0]?.summary : undefined
   const since = reports.find((item) => item.since !== undefined)?.since
   const until = reports.find((item) => item.until !== undefined)?.until
   return {
     schema_version: 1,
-    environment: PROMPT_CACHE_ENVIRONMENT,
+    environment: requestedEnvironment,
     ...(summary !== undefined ? { summary } : {}),
     ...(since !== undefined ? { since } : {}),
     ...(until !== undefined ? { until } : {}),
@@ -547,14 +555,6 @@ const DETAIL_IDENTITY_FIELDS = [
 
 type DetailIdentityField = (typeof DETAIL_IDENTITY_FIELDS)[number]
 
-const LIVE_SCOPE_FIELDS = [
-  'attempt_class',
-  'baseline',
-  'first_followup',
-  'history_kind',
-  'estimate_quality',
-] as const
-
 function identityValue(
   record: PromptCacheGroup | PromptCacheDetail,
   field: DetailIdentityField
@@ -589,66 +589,83 @@ function identityValue(
   }
 }
 
-function detailHasIdentity(detail: PromptCacheDetail): boolean {
-  return DETAIL_IDENTITY_FIELDS.some(
+function detailIsFullyIdentified(detail: PromptCacheDetail): boolean {
+  return DETAIL_IDENTITY_FIELDS.every(
     (field) => identityValue(detail, field) !== undefined
   )
 }
 
-function detailMatchesGroup(
-  detail: PromptCacheDetail,
-  group: PromptCacheGroup
-): boolean {
-  return DETAIL_IDENTITY_FIELDS.every((field) => {
-    const value = identityValue(detail, field)
-    if (value === undefined) return true
-    return value === identityValue(group, field)
-  })
-}
-
-function scopeDiffers(
-  candidate: PromptCacheGroup,
+function sameIdentity(
+  candidate: PromptCacheGroup | PromptCacheDetail,
   selected: PromptCacheGroup
 ): boolean {
-  return LIVE_SCOPE_FIELDS.some((field) => {
-    const value = identityValue(candidate, field)
-    if (value === undefined) return false
-    return value !== identityValue(selected, field)
-  })
-}
-
-function controlledDetailView(
-  report: PromptCacheReport,
-  group: PromptCacheGroup
-): { details: PromptCacheDetail[]; ambiguous: boolean } {
-  const oneGroup = report.groups.length === 1
-  const details: PromptCacheDetail[] = []
-  let ambiguous = false
-  for (const detail of report.details) {
-    if (detail.outcome !== 'miss') continue
-    if (!detailHasIdentity(detail)) {
-      if (oneGroup) details.push(detail)
-      else ambiguous = true
-      continue
-    }
-    if (detailMatchesGroup(detail, group)) details.push(detail)
+  if (
+    (candidate.group_ref ?? undefined) !== (selected.group_ref ?? undefined)
+  ) {
+    return false
   }
-  return { details, ambiguous }
+  return DETAIL_IDENTITY_FIELDS.every(
+    (field) =>
+      identityValue(candidate, field) === identityValue(selected, field)
+  )
 }
 
-function liveDetailView(
+function responseIsTruncated(report: PromptCacheReport): boolean {
+  const coverage = report.coverage
+  if (coverage === undefined) return false
+  return (
+    coverage.completeness === 'truncated' ||
+    coverage.truncation?.details === true ||
+    coverage.truncation?.groups === true
+  )
+}
+
+function detailResponseIsUnique(
   report: PromptCacheReport,
   group: PromptCacheGroup
+): boolean {
+  if (responseIsTruncated(report) || report.groups.length !== 1) return false
+  const only = report.groups[0]
+  if (only === undefined) return false
+  return sameIdentity(only, group)
+}
+
+function nullFilterOmitted(group: PromptCacheGroup): boolean {
+  return (
+    group.alias == null || group.account_scope == null || group.revision == null
+  )
+}
+
+function detailSelection(
+  report: PromptCacheReport,
+  group: PromptCacheGroup,
+  nullFiltersAreUnscoped: boolean
 ): { details: PromptCacheDetail[]; ambiguous: boolean } {
-  if (report.groups.some((candidate) => scopeDiffers(candidate, group))) {
+  const misses = report.details.filter((detail) => detail.outcome === 'miss')
+  if (typeof group.group_ref === 'string' && group.group_ref !== '') {
+    return {
+      details: misses.filter((detail) => detail.group_ref === group.group_ref),
+      ambiguous: false,
+    }
+  }
+  const unique = detailResponseIsUnique(report, group)
+  if (nullFiltersAreUnscoped && nullFilterOmitted(group) && !unique) {
     return { details: [], ambiguous: true }
   }
-  const details = report.details.filter(
-    (detail) =>
-      detail.outcome === 'miss' &&
-      (!detailHasIdentity(detail) || detailMatchesGroup(detail, group))
+  if (unique) {
+    return {
+      details: misses.filter(
+        (detail) =>
+          !detailIsFullyIdentified(detail) || sameIdentity(detail, group)
+      ),
+      ambiguous: false,
+    }
+  }
+  const identified = misses.filter(
+    (detail) => detailIsFullyIdentified(detail) && sameIdentity(detail, group)
   )
-  return { details, ambiguous: false }
+  if (identified.length > 0) return { details: identified, ambiguous: false }
+  return { details: [], ambiguous: true }
 }
 
 function groupKey(group: PromptCacheGroup): string {
@@ -663,6 +680,7 @@ function groupKey(group: PromptCacheGroup): string {
     group.phase,
     group.attempt_class,
     group.baseline,
+    group.group_ref,
     keyPart(group.first_followup),
     group.history_kind,
     group.estimate_quality,
@@ -741,14 +759,14 @@ function GroupCard({
       <p>Model {group.model}</p>
       <p>Alias {presentText(group.alias)}</p>
       <p>Account scope {presentText(group.account_scope)}</p>
-      <p>Baseline {presentText(group.baseline)}</p>
+      <p>Baseline {booleanText(group.baseline)}</p>
       <p>Attempt class {presentText(group.attempt_class)}</p>
       <p>Provenance {presentText(group.estimate_quality)}</p>
       <p>Route flags {flags.length > 0 ? flags.join(', ') : 'none'}</p>
       <p>Workload {group.workload}</p>
       <p>Phase {group.phase}</p>
       <p>History {group.history_kind}</p>
-      <p>First follow-up {followupLabel(group.first_followup)}</p>
+      <p>First follow-up {booleanText(group.first_followup)}</p>
       <p>
         measured/attempts {group.measured}/{group.attempts}
       </p>
@@ -794,7 +812,65 @@ function GroupCard({
   )
 }
 
-function DetailCard({ detail }: { detail: PromptCacheDetail }): ReactElement {
+const SESSION_DIAGNOSTICS_ENDPOINT =
+  '/api/shell/reports/usage/session-diagnostics'
+
+function diagnosticRowCount(body: unknown): number {
+  if (body === null || typeof body !== 'object') return 0
+  const record = body as {
+    sessionDiagnostics?: unknown
+    rows?: unknown
+    count?: unknown
+  }
+  if (Array.isArray(record.sessionDiagnostics)) {
+    return record.sessionDiagnostics.length
+  }
+  if (Array.isArray(record.rows)) return record.rows.length
+  if (typeof record.count === 'number' && Number.isFinite(record.count)) {
+    return record.count
+  }
+  return 0
+}
+
+function DetailCard({
+  detail,
+  since,
+  until,
+}: {
+  detail: PromptCacheDetail
+  since: string
+  until: string
+}): ReactElement {
+  const [sessionResult, setSessionResult] = useState<string | null>(null)
+
+  async function openSessionDiagnostics(): Promise<void> {
+    const params = new URLSearchParams({
+      from: since,
+      to: until,
+      session_id: detail.session_id,
+    })
+    try {
+      const response = await fetch(
+        `${SESSION_DIAGNOSTICS_ENDPOINT}?${params.toString()}`,
+        { headers: { Accept: 'application/json' } }
+      )
+      const body = await readResponseJson(response)
+      if (!response.ok) {
+        setSessionResult(
+          `Session ${detail.session_id} error ${readErrorCode(body, response.status)}`
+        )
+        return
+      }
+      setSessionResult(
+        `Session ${detail.session_id} diagnostics ${diagnosticRowCount(body)}`
+      )
+    } catch {
+      setSessionResult(
+        `Session ${detail.session_id} error session_diagnostics_fetch_failed`
+      )
+    }
+  }
+
   const limits = detail.evidence_limits ?? []
   const settings = detail.settings_changed ?? []
   const attempt = attemptText(detail.attempt_id)
@@ -826,12 +902,16 @@ function DetailCard({ detail }: { detail: PromptCacheDetail }): ReactElement {
         <p>Evidence limits not recorded</p>
       )}
       <p>Session {detail.session_id}</p>
-      <a
-        href={`#${encodeURIComponent(detail.session_id)}`}
+      <button
+        type='button'
         aria-label={detailLinkLabel(detail)}
+        onClick={() => {
+          void openSessionDiagnostics()
+        }}
       >
         Open session
-      </a>
+      </button>
+      {sessionResult !== null ? <p>{sessionResult}</p> : null}
       <p>Start time {detail.timing?.start_time ?? 'not recorded'}</p>
       <p>Route flags {trueRouteFlags(detail.route).join(', ') || 'none'}</p>
     </article>
@@ -851,6 +931,7 @@ export function PromptCachePanel({
   const [routeFlag, setRouteFlag] = useState('all')
   const [environment, setEnvironment] = useState(PROMPT_CACHE_ENVIRONMENT)
   const [phase, setPhase] = useState('all')
+  const [baseline, setBaseline] = useState('true')
   const [firstFollowup, setFirstFollowup] = useState('all')
   const [historyKind, setHistoryKind] = useState('all')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
@@ -896,7 +977,7 @@ export function PromptCachePanel({
         setRemote({
           key,
           status: 'ready',
-          report: mergePromptCacheReports(loaded),
+          report: mergePromptCacheReports(loaded, requestedEnvironment),
         })
       } catch (error) {
         if (cancelled || isAbortError(error)) return
@@ -952,6 +1033,7 @@ export function PromptCachePanel({
       routeFlag,
       environment,
       phase,
+      baseline,
       firstFollowup,
       historyKind,
     }),
@@ -963,6 +1045,7 @@ export function PromptCachePanel({
       routeFlag,
       environment,
       phase,
+      baseline,
       firstFollowup,
       historyKind,
     ]
@@ -1078,7 +1161,7 @@ export function PromptCachePanel({
     }
     if (!shouldFetch) {
       return {
-        ...controlledDetailView(activeReport, selectedGroup),
+        ...detailSelection(activeReport, selectedGroup, false),
         loading: false,
       }
     }
@@ -1094,9 +1177,10 @@ export function PromptCachePanel({
       }
     }
     return {
-      ...liveDetailView(
+      ...detailSelection(
         detailRemote.report ?? EMPTY_PROMPT_CACHE_REPORT,
-        selectedGroup
+        selectedGroup,
+        true
       ),
       loading: false,
     }
@@ -1267,6 +1351,17 @@ export function PromptCachePanel({
             </select>
           </label>
           <label>
+            Baseline
+            <select
+              aria-label='Baseline'
+              value={baseline}
+              onChange={(event) => setBaseline(event.target.value)}
+            >
+              <option value='true'>baseline</option>
+              <option value='all'>all</option>
+            </select>
+          </label>
+          <label>
             First follow-up
             <select
               aria-label='First follow-up'
@@ -1338,6 +1433,10 @@ export function PromptCachePanel({
             ))
           ) : loading ? (
             <p>loading</p>
+          ) : showGroups &&
+            typeof activeReport?.summary?.measured === 'number' &&
+            activeReport.summary.measured > 0 ? (
+            <p>the returned page has no matching cards</p>
           ) : (
             <p>no traffic</p>
           )}
@@ -1361,6 +1460,8 @@ export function PromptCachePanel({
                 <DetailCard
                   key={`${detail.call_id}:${detail.timing?.start_time ?? ''}`}
                   detail={detail}
+                  since={range.since}
+                  until={range.until}
                 />
               ))}
             </div>

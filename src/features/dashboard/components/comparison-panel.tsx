@@ -49,11 +49,6 @@ import {
   type ProviderCurrentStats,
 } from './comparison-panel.helpers'
 import type { ModelRow } from './master-ledger-aggregation'
-import {
-  PromptCachePanel,
-  type PromptCacheLoadError,
-  type PromptCacheReport,
-} from './prompt-cache-panel'
 import type { TrendBucket } from './token-trend-chart'
 
 /** Props for ComparisonPanel. */
@@ -97,14 +92,6 @@ interface ComparisonPanelProps {
    * `from`/`to` parameters. See Wave 32-Deltas implementation.
    */
   priorStats?: ProviderCurrentStats[]
-  /**
-   * Published prompt-cache report. Omit it to load the report API.
-   * Null is explicit and does not fetch.
-   */
-  promptCacheReport?: PromptCacheReport | null
-  /** ISO clock for the prompt-cache window. Omit it and the panel captures one timestamp at mount. */
-  now?: string
-  promptCacheLoadError?: PromptCacheLoadError
 }
 
 /**
@@ -230,9 +217,6 @@ export function ComparisonPanel({
   trendBuckets,
   periodDays = 1,
   priorStats,
-  promptCacheReport,
-  now,
-  promptCacheLoadError,
 }: ComparisonPanelProps): ReactElement {
   const windowDays = Math.max(1, Math.round(periodDays))
   const stats = useMemo(
@@ -533,11 +517,6 @@ export function ComparisonPanel({
       >
         {`Δ vs prior ${periodLabel} · burn = avg daily spend · cache % is input-token reuse from summed tokens, separate from request hit rate (hits/measured)`}
       </div>
-      <PromptCachePanel
-        report={promptCacheReport}
-        {...(now !== undefined ? { now } : {})}
-        loadError={promptCacheLoadError}
-      />
     </div>
   )
 }
