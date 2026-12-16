@@ -396,13 +396,88 @@ describe('D1-497 recorded response cost availability', () => {
       expect(cacheRead).not.toContain('sh.cache_read_input_tokens >= 0')
       expect(cacheRead).not.toContain('COALESCE(sh.cache_read_input_tokens')
       expect(cacheRead).not.toContain('sh.input_tokens')
+      expect(cacheRead).toContain("->'attempts'")
+      expect(cacheRead).toContain('schema_version')
+      expect(cacheRead).toContain("'retry'")
+      expect(cacheRead).toContain("'fallback'")
+      expect(cacheRead).toContain('proxy_response_cache')
+      expect(cacheRead).toContain('explicit_zero')
+      expect(cacheRead).toContain("provider_cache_status = 'miss'")
+      expect(cacheRead).toContain('provider_cache_miss IS TRUE')
+      expect(cacheRead).toContain(
+        "NULLIF(BTRIM(sh.provider_cache_miss_reason), '') IS NOT NULL"
+      )
+      expect(cacheRead).toContain(
+        '(sh.cache_read_input_tokens)::double precision = 0::double precision'
+      )
+      expect(cacheRead).toContain('completed_at')
+      expect(cacheRead).toContain('end_time IS NOT NULL')
+      expect(cacheRead).not.toMatch(/COALESCE\([^)]*end_time/)
+      const attemptMapRead = cacheRead.slice(
+        cacheRead.indexOf('jsonb_path_query('),
+        cacheRead.indexOf(') AS attempt(value)')
+      )
+      expect(attemptMapRead).toContain("->'attempts'")
+      expect(attemptMapRead).not.toContain('end_time')
+      const attemptMapSelect = cacheRead.slice(
+        cacheRead.lastIndexOf(
+          'SELECT CASE',
+          cacheRead.indexOf('jsonb_path_query(')
+        ),
+        cacheRead.indexOf('jsonb_path_query(')
+      )
+      expect(attemptMapSelect).toContain(
+        "NULLIF(attempt.value->>'dispatch_kind', ''), NULLIF(sh.metadata->>'dispatch_kind', '')"
+      )
+      expect(attemptMapSelect).toContain(
+        "NULLIF(attempt.value->>'terminal_outcome', ''), NULLIF(sh.metadata->>'terminal_outcome', '')"
+      )
+      expect(attemptMapSelect).toContain("'incomplete'")
+      expect(attemptMapSelect).toContain("'failed'")
+      expect(attemptMapSelect).toContain("'cancelled'")
+      expect(attemptMapSelect).toContain("'error'")
+      expect(attemptMapSelect).toContain('sh.empty_completion_failure IS TRUE')
+      expect(attemptMapSelect).toContain(
+        "lower(COALESCE(sh.call_type, '')) ~ '^(a|async_)?(embedding|image|rerank|moderation|transcription|speech|ocr|search|wait_accounting)(_|$)'"
+      )
+      expect(attemptMapSelect).not.toContain('end_time')
+      const attemptsObjectGuard =
+        "WHEN ( (CASE WHEN jsonb_typeof(sh.metadata->'pc16_cache_evidence_v1') = 'object' THEN sh.metadata->'pc16_cache_evidence_v1' ELSE NULL END) IS NOT NULL AND jsonb_typeof((CASE WHEN jsonb_typeof(sh.metadata->'pc16_cache_evidence_v1') = 'object' THEN sh.metadata->'pc16_cache_evidence_v1' ELSE NULL END)->'attempts') = 'object' ) THEN (CASE WHEN"
+      const attemptsBranch = cacheRead.indexOf(attemptsObjectGuard)
+      const singletonCompletion = cacheRead.indexOf('jsonb_exists(')
+      expect(attemptsBranch).toBeGreaterThan(-1)
+      expect(singletonCompletion).toBeGreaterThan(attemptsBranch)
+      expect(
+        cacheRead.indexOf('schema_version', attemptsBranch)
+      ).toBeGreaterThan(attemptsBranch)
+      expect(cacheRead.indexOf('schema_version', attemptsBranch)).toBeLessThan(
+        singletonCompletion
+      )
+      expect(cacheRead.indexOf('ELSE NULL END', attemptsBranch)).toBeLessThan(
+        singletonCompletion
+      )
+      expect(cacheRead).toContain(
+        "AND NOT ( (CASE WHEN jsonb_typeof(sh.metadata->'pc16_cache_evidence_v1') = 'object' THEN sh.metadata->'pc16_cache_evidence_v1' ELSE NULL END) IS NOT NULL AND jsonb_typeof((CASE WHEN jsonb_typeof(sh.metadata->'pc16_cache_evidence_v1') = 'object' THEN sh.metadata->'pc16_cache_evidence_v1' ELSE NULL END)->'attempts') = 'object' )"
+      )
       expect(cacheWrite).not.toContain('cache_creation_input_tokens')
       expect(cacheWrite).not.toContain('cache_read_input_tokens')
-      expect(sql).toContain(
+      const tokenIn = measuredCacheTotalClause(sql, 'token_in')
+      expect(tokenIn.indexOf(attemptsObjectGuard)).toBeGreaterThan(-1)
+      expect(tokenIn).toContain("->'input'->>'presence' = 'present'")
+      expect(tokenIn).toContain("->'attempts'")
+      expect(tokenIn).toContain('schema_version')
+      expect(tokenIn).toContain('(sh.input_tokens)::double precision')
+      expect(tokenIn).not.toContain(
+        'COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens)'
+      )
+      expect(sql).not.toContain(
         'COUNT(sh.input_tokens) = COUNT(*) THEN SUM(sh.input_tokens)'
       )
       expect(sql).toContain(
         'COUNT(sh.output_tokens) = COUNT(*) THEN SUM(sh.output_tokens)'
+      )
+      expect(sql).toContain(
+        'SUM(COALESCE(sh.response_cost_usd, 0))::double precision AS usd_cost'
       )
       expect(sql).not.toContain('SUM(sh.cache_read_input_tokens)')
       expect(sql).not.toContain('SUM(sh.cache_creation_input_tokens)')
@@ -414,6 +489,11 @@ describe('D1-497 recorded response cost availability', () => {
       'IS NULL AND sh.cache_read_input_tokens > 0 THEN (sh.cache_read_input_tokens)::double precision'
     )
     expect(usage).toContain('sh.metadata,')
+    expect(usage.split('sh.provider_cache_status,').length - 1).toBe(1)
+    expect(
+      usage.split('sh.provider_cache_status, sh.call_type, sh.metadata')
+        .length - 1
+    ).toBe(1)
   })
 
   test('session diagnostics rejects an instant from and accepts a date', async () => {
