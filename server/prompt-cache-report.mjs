@@ -36,6 +36,20 @@ const ALLOWED_PARAMETERS = new Set([
 const COMPLETENESS_VALUES = new Set(['complete', 'truncated', 'gapped'])
 const ROUTE_FLAGS = ['paid', 'free', 'direct', 'aliased', 'codex_via_grok']
 const TOKEN_COUNT_FIELDS = ['input_tokens', 'cached_tokens', 'write_tokens']
+const SUMMARY_FIELDS = [
+  'attempts',
+  'measured',
+  'hits',
+  'misses',
+  'unknown',
+  'ineligible',
+  'groups_total',
+  'groups_returned',
+  'details_total',
+  'details_returned',
+  'prefix_change_measured',
+  'unexplained_prefix_changes',
+]
 
 function invalidFilter() {
   return { ok: false, status: 400, error: 'invalid_filter' }
@@ -320,6 +334,7 @@ function sanitizeGroup(source, gaps) {
     first_followup: firstFollowup,
     history_kind: stringOrNull(source.history_kind),
     history_confidence: stringOrNull(source.history_confidence),
+    history_reason: stringOrNull(source.history_reason),
     attempt_class: stringOrNull(source.attempt_class),
     baseline: booleanOrNull(
       source.baseline === undefined ? null : source.baseline
@@ -364,6 +379,7 @@ function sanitizeDetail(source) {
   }
   return {
     call_id: stringOrNull(source.call_id),
+    attempt_id: stringOrNull(source.attempt_id),
     predecessor_call_id: stringOrNull(source.predecessor_call_id),
     session_id: stringOrNull(source.session_id),
     gap_seconds: finiteOrNull(source.gap_seconds),
@@ -377,6 +393,27 @@ function sanitizeDetail(source) {
     timing: sanitizeTiming(source.timing),
     evidence_limits: sanitizeShortStrings(source.evidence_limits),
   }
+}
+
+function sanitizeSummary(value, gaps) {
+  if (value == null) return null
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    pushGap(gaps, 'summary_rejected')
+    return null
+  }
+  const summary = {}
+  for (const key of SUMMARY_FIELDS) {
+    summary[key] = finiteOrNull(value[key])
+  }
+  return summary
+}
+
+function sanitizeProducerGap(gap) {
+  const preserved = {
+    kind: stringOrNull(gap.kind),
+  }
+  if (Number.isInteger(gap.count)) preserved.count = gap.count
+  return preserved
 }
 
 function sanitizeStringList(value) {
@@ -398,9 +435,7 @@ function sanitizeCoverage(source, gaps) {
         pushGap(gaps, 'coverage_gap_rejected')
         continue
       }
-      preservedGaps.push({
-        kind: stringOrNull(gap.kind),
-      })
+      preservedGaps.push(sanitizeProducerGap(gap))
     }
   } else if (coverage.gaps != null) {
     pushGap(gaps, 'coverage_gap_rejected')
@@ -483,12 +518,14 @@ export function sanitizePromptCacheReport(report) {
     const detail = sanitizeDetail(source)
     if (detail) details.push(detail)
   }
+  const summary = sanitizeSummary(report.summary, gaps)
   return {
     schema_version: 1,
     since: stringOrNull(report.since),
     until: stringOrNull(report.until),
     environment: stringOrNull(report.environment),
     groups,
+    summary,
     details,
     coverage: sanitizeCoverage(report.coverage, gaps),
   }

@@ -14,6 +14,7 @@
       "first_followup": true,
       "history_kind": "same_session",
       "history_confidence": "high",
+      "history_reason": null,
       "attempt_class": "send",
       "baseline": true,
       "scope_break": false,
@@ -44,7 +45,7 @@
       "token_reuse": 0.25,
       "token_reuse_numerator": 250,
       "token_reuse_denominator": 1000,
-      "prefix_change_measured": null,
+      "prefix_change_measured": 2,
       "unexplained_prefix_changes": null,
       "latency_ms": 120,
       "latency_samples": 3,
@@ -62,6 +63,7 @@
       "first_followup": null,
       "history_kind": "none",
       "history_confidence": "low",
+      "history_reason": "missing_producer_evidence",
       "attempt_class": "send",
       "baseline": false,
       "scope_break": null,
@@ -110,6 +112,7 @@
       "first_followup": false,
       "history_kind": "same_session",
       "history_confidence": "medium",
+      "history_reason": null,
       "attempt_class": "send",
       "baseline": false,
       "scope_break": true,
@@ -149,9 +152,24 @@
       "price_basis": "observed_response_cost"
     }
   ],
+  "summary": {
+    "attempts": 11,
+    "measured": 7,
+    "hits": 3,
+    "misses": 4,
+    "unknown": 3,
+    "ineligible": 1,
+    "groups_total": 3,
+    "groups_returned": 3,
+    "details_total": 1,
+    "details_returned": 1,
+    "prefix_change_measured": 2,
+    "unexplained_prefix_changes": 1
+  },
   "details": [
     {
       "call_id": "call-9",
+      "attempt_id": "attempt-9",
       "predecessor_call_id": "call-8",
       "session_id": "sess-1",
       "gap_seconds": 120,
@@ -196,6 +214,7 @@
     "gaps": [
       {
         "kind": "null_start_time",
+        "count": 1,
         "call_id": "call-1",
         "session_id": "sess-1"
       }
