@@ -1113,6 +1113,22 @@ const GROUP_LIST_STYLE = {
   overflowY: 'auto',
 } as const
 
+/** Lets a label wrap instead of growing with a native control's min-content. */
+const FILTER_LABEL_STYLE = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  minWidth: 0,
+  maxWidth: '100%',
+  width: '100%',
+} as const
+
+/** A native select otherwise sizes to its longest option at 16px. */
+const FILTER_CONTROL_STYLE = {
+  minWidth: 0,
+  maxWidth: '100%',
+  width: '100%',
+} as const
+
 function DetailCard({
   detail,
   since,
@@ -1642,6 +1658,8 @@ export function PromptCachePanel({
         fontFamily: 'var(--font-mono)',
         fontSize: '12px',
         color: 'var(--fg)',
+        minWidth: 0,
+        maxWidth: '100%',
       }}
     >
       <h3
@@ -1679,9 +1697,26 @@ export function PromptCachePanel({
         <p>The published report is unavailable.</p>
       ) : (
         <>
-          <div role='group' aria-label='Workload'>
+          <div
+            role='group'
+            aria-label='Workload'
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              minWidth: 0,
+              maxWidth: '100%',
+            }}
+          >
             {POPULATIONS.map((population) => (
-              <label key={population.workload}>
+              <label
+                key={population.workload}
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  minWidth: 0,
+                  maxWidth: '100%',
+                }}
+              >
                 <input
                   type='checkbox'
                   name='prompt-cache-workload'
@@ -1693,12 +1728,13 @@ export function PromptCachePanel({
               </label>
             ))}
           </div>
-          <label>
+          <label style={FILTER_LABEL_STYLE}>
             Provider
             <select
               aria-label='Provider'
               value={provider}
               onChange={(event) => setProvider(event.target.value)}
+              style={FILTER_CONTROL_STYLE}
             >
               <option value='all'>All providers</option>
               {providerOptions.map((option) => (
@@ -1708,12 +1744,13 @@ export function PromptCachePanel({
               ))}
             </select>
           </label>
-          <label>
+          <label style={FILTER_LABEL_STYLE}>
             Model
             <select
               aria-label='Model'
               value={model}
               onChange={(event) => setModel(event.target.value)}
+              style={FILTER_CONTROL_STYLE}
             >
               <option value='all'>All models</option>
               {modelOptions.map((option) => (
@@ -1723,12 +1760,13 @@ export function PromptCachePanel({
               ))}
             </select>
           </label>
-          <label>
+          <label style={FILTER_LABEL_STYLE}>
             Alias
             <select
               aria-label='Alias'
               value={alias}
               onChange={(event) => setAlias(event.target.value)}
+              style={FILTER_CONTROL_STYLE}
             >
               <option value='all'>All aliases</option>
               {aliasOptions.map((option) => (
@@ -1738,12 +1776,13 @@ export function PromptCachePanel({
               ))}
             </select>
           </label>
-          <label>
+          <label style={FILTER_LABEL_STYLE}>
             Route flag
             <select
               aria-label='Route flag'
               value={routeFlag}
               onChange={(event) => setRouteFlag(event.target.value)}
+              style={FILTER_CONTROL_STYLE}
             >
               <option value='all'>All route flags</option>
               {ROUTE_FLAGS.map((flag) => (
@@ -1753,20 +1792,22 @@ export function PromptCachePanel({
               ))}
             </select>
           </label>
-          <label>
+          <label style={FILTER_LABEL_STYLE}>
             Environment
             <input
               aria-label='Environment'
               value={environment}
               onChange={(event) => setEnvironment(event.target.value)}
+              style={FILTER_CONTROL_STYLE}
             />
           </label>
-          <label>
+          <label style={FILTER_LABEL_STYLE}>
             Phase
             <select
               aria-label='Phase'
               value={phase}
               onChange={(event) => setPhase(event.target.value)}
+              style={FILTER_CONTROL_STYLE}
             >
               <option value='all'>All phases</option>
               {PHASES.map((option) => (
@@ -1776,24 +1817,26 @@ export function PromptCachePanel({
               ))}
             </select>
           </label>
-          <label>
+          <label style={FILTER_LABEL_STYLE}>
             Baseline
             <select
               aria-label='Baseline'
               value={baseline}
               onChange={(event) => setBaseline(event.target.value)}
+              style={FILTER_CONTROL_STYLE}
             >
               <option value='true'>baseline</option>
               <option value='false'>non-baseline</option>
               <option value='all'>all</option>
             </select>
           </label>
-          <label>
+          <label style={FILTER_LABEL_STYLE}>
             First follow-up
             <select
               aria-label='First follow-up'
               value={firstFollowup}
               onChange={(event) => setFirstFollowup(event.target.value)}
+              style={FILTER_CONTROL_STYLE}
             >
               <option value='all'>All follow-ups</option>
               <option value='first'>first follow-up</option>
@@ -1801,12 +1844,13 @@ export function PromptCachePanel({
               <option value='unknown'>unknown</option>
             </select>
           </label>
-          <label>
+          <label style={FILTER_LABEL_STYLE}>
             History
             <select
               aria-label='History'
               value={historyKind}
               onChange={(event) => setHistoryKind(event.target.value)}
+              style={FILTER_CONTROL_STYLE}
             >
               <option value='all'>All history kinds</option>
               {HISTORY_KINDS.map((option) => (

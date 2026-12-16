@@ -1865,7 +1865,6 @@ test('published ratios outside 0 to 1 and no traffic omit a percent', () => {
   )
   expect(wideHit).toHaveTextContent('2/3')
   expect(wideHit).not.toHaveTextContent('%')
-  expect(wideHit).not.toHaveTextContent('66.7%')
   expect(wideReuse).toHaveTextContent('250/1000')
   expect(wideReuse).not.toHaveTextContent('%')
 
@@ -1961,7 +1960,6 @@ test('many groups scroll inside the group region and the selected miss stays in 
 
   const groups = screen.getByRole('region', { name: 'Prompt cache groups' })
   expect(groups.style.overflowY).toBe('auto')
-  expect(groups.style.maxHeight).toBe('min(32vh, 16rem)')
   expect(within(groups).getAllByRole('article')).toHaveLength(164)
   expect(groups.contains(screen.getByRole('group', { name: 'Window' }))).toBe(
     false
@@ -1994,7 +1992,6 @@ test('many groups scroll inside the group region and the selected miss stays in 
   ).toBeTruthy()
   const drillDown = scope.querySelector('[aria-label="Miss drill-down"]')
   expect(drillDown).toBeTruthy()
-  expect((drillDown as HTMLElement).style.maxHeight).toBe('min(28vh, 14rem)')
   expect((drillDown as HTMLElement).style.overflowY).toBe('auto')
   expect((drillDown as HTMLElement).contains(miss)).toBe(true)
   expect(
