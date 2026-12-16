@@ -343,7 +343,25 @@ test('switching the window from 24h to 1h changes the visible since', async () =
   expect(nowSpy).not.toHaveBeenCalled()
   nowSpy.mockRestore()
 
+  expect(screen.getByRole('button', { name: '24h' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  expect(screen.getByRole('button', { name: '1h' })).toHaveAttribute(
+    'aria-pressed',
+    'false'
+  )
+
   await user.click(screen.getByRole('button', { name: '1h' }))
+
+  expect(screen.getByRole('button', { name: '1h' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  expect(screen.getByRole('button', { name: '24h' })).toHaveAttribute(
+    'aria-pressed',
+    'false'
+  )
 
   expect(since).toHaveTextContent('2026-12-16T11:00:00.000Z')
   expect(since).not.toHaveTextContent('2026-12-15T12:00:00.000Z')

@@ -3,7 +3,13 @@
  * Rates come from the report. When `now` is omitted, one timestamp is
  * captured at mount and replaced only when the operator changes the window.
  */
-import { useEffect, useMemo, useState, type ReactElement } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type ReactElement,
+} from 'react'
 import {
   addDaysToDateString,
   dashboardDateToUtcMs,
@@ -876,7 +882,12 @@ function GroupCard({
       data-workload={group.workload}
       style={{ borderTop: '1px solid var(--border)', padding: '6px 0' }}
     >
-      <button type='button' aria-pressed={selected} onClick={onSelect}>
+      <button
+        type='button'
+        aria-pressed={selected}
+        onClick={onSelect}
+        style={windowButtonStyle(selected)}
+      >
         Select {group.provider} {group.model}
       </button>
       <p>Provider {group.provider}</p>
@@ -1101,33 +1112,95 @@ type SessionDiagnosticState =
       callNote: string
     }
 
+/** Long tokens wrap inside the panel instead of widening it. */
+const FIT_STYLE = {
+  minWidth: 0,
+  maxWidth: '100%',
+  overflowWrap: 'anywhere',
+  whiteSpace: 'normal',
+} as const
+
 /** Keeps a long miss list from stretching the page below the filters. */
 const DRILLDOWN_STYLE = {
+  ...FIT_STYLE,
   maxHeight: 'min(28vh, 14rem)',
+  overflowX: 'hidden',
   overflowY: 'auto',
 } as const
 
 /** Keeps a long group list from stretching the page below the filters. */
 const GROUP_LIST_STYLE = {
+  ...FIT_STYLE,
   maxHeight: 'min(32vh, 16rem)',
+  overflowX: 'hidden',
   overflowY: 'auto',
 } as const
 
-/** Lets a label wrap instead of growing with a native control's min-content. */
-const FILTER_LABEL_STYLE = {
+/** Separate chips, matching the forecast filter row. */
+const CHIP_GROUP_STYLE = {
   display: 'flex',
   flexWrap: 'wrap',
+  gap: '4px',
   minWidth: 0,
   maxWidth: '100%',
-  width: '100%',
+  marginBottom: '4px',
+} as const
+
+const CHIP_STYLE = {
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '4px',
+  minWidth: 0,
+  maxWidth: '100%',
+  overflowWrap: 'anywhere',
+  whiteSpace: 'normal',
+  fontFamily: 'var(--font-mono)',
+  fontSize: '9px',
+  border: '1px solid var(--border)',
+  background: 'transparent',
+  color: 'var(--fg-muted)',
+  padding: '2px 6px',
+} as const
+
+/**
+ * About 12rem when the panel is wide. min(100%, 12rem) shrinks in the
+ * sidebar column. The caption and the native control are separate rows
+ * so the control can use the cell width.
+ */
+const FILTER_FIELDS_STYLE = {
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 12rem), 1fr))',
+  gap: '4px',
+  minWidth: 0,
+  maxWidth: '100%',
+} as const
+
+const FILTER_LABEL_STYLE = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'stretch',
+  gap: '2px',
+  minWidth: 0,
+  maxWidth: '100%',
+  overflowWrap: 'anywhere',
 } as const
 
 /** A native select otherwise sizes to its longest option at 16px. */
 const FILTER_CONTROL_STYLE = {
+  boxSizing: 'border-box',
   minWidth: 0,
   maxWidth: '100%',
   width: '100%',
 } as const
+
+function windowButtonStyle(pressed: boolean): CSSProperties {
+  return {
+    ...CHIP_STYLE,
+    borderColor: pressed ? 'var(--accent-chrome)' : 'var(--border)',
+    color: pressed ? 'var(--fg)' : 'var(--fg-muted)',
+  }
+}
 
 function DetailCard({
   detail,
@@ -1249,6 +1322,7 @@ function DetailCard({
         onClick={() => {
           void openSessionDiagnostics()
         }}
+        style={windowButtonStyle(false)}
       >
         Open session
       </button>
@@ -1292,7 +1366,7 @@ function SelectedScope({
   environment: string
 }): ReactElement {
   return (
-    <div role='region' aria-label='Selected scope'>
+    <div role='region' aria-label='Selected scope' style={FIT_STYLE}>
       <p>Provider {group.provider}</p>
       <p>Model {group.model}</p>
       <p>Alias {presentText(group.alias)}</p>
@@ -1658,8 +1732,7 @@ export function PromptCachePanel({
         fontFamily: 'var(--font-mono)',
         fontSize: '12px',
         color: 'var(--fg)',
-        minWidth: 0,
-        maxWidth: '100%',
+        ...FIT_STYLE,
       }}
     >
       <h3
@@ -1672,22 +1745,26 @@ export function PromptCachePanel({
       >
         Prompt cache
       </h3>
-      <div role='group' aria-label='Window'>
-        {WINDOW_IDS.map((id) => (
-          <button
-            key={id}
-            type='button'
-            aria-pressed={windowId === id}
-            onClick={() => {
-              if (now === undefined && windowId !== id) {
-                setCapturedNow(new Date().toISOString())
-              }
-              setWindowId(id)
-            }}
-          >
-            {id}
-          </button>
-        ))}
+      <div role='group' aria-label='Window' style={CHIP_GROUP_STYLE}>
+        {WINDOW_IDS.map((id) => {
+          const pressed = windowId === id
+          return (
+            <button
+              key={id}
+              type='button'
+              aria-pressed={pressed}
+              onClick={() => {
+                if (now === undefined && windowId !== id) {
+                  setCapturedNow(new Date().toISOString())
+                }
+                setWindowId(id)
+              }}
+              style={windowButtonStyle(pressed)}
+            >
+              {id}
+            </button>
+          )
+        })}
       </div>
       <p data-testid='prompt-cache-window'>
         since <span data-testid='prompt-cache-since'>{range.since}</span> until{' '}
@@ -1697,26 +1774,9 @@ export function PromptCachePanel({
         <p>The published report is unavailable.</p>
       ) : (
         <>
-          <div
-            role='group'
-            aria-label='Workload'
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              minWidth: 0,
-              maxWidth: '100%',
-            }}
-          >
+          <div role='group' aria-label='Workload' style={CHIP_GROUP_STYLE}>
             {POPULATIONS.map((population) => (
-              <label
-                key={population.workload}
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  minWidth: 0,
-                  maxWidth: '100%',
-                }}
-              >
+              <label key={population.workload} style={CHIP_STYLE}>
                 <input
                   type='checkbox'
                   name='prompt-cache-workload'
@@ -1728,138 +1788,140 @@ export function PromptCachePanel({
               </label>
             ))}
           </div>
-          <label style={FILTER_LABEL_STYLE}>
-            Provider
-            <select
-              aria-label='Provider'
-              value={provider}
-              onChange={(event) => setProvider(event.target.value)}
-              style={FILTER_CONTROL_STYLE}
-            >
-              <option value='all'>All providers</option>
-              {providerOptions.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label style={FILTER_LABEL_STYLE}>
-            Model
-            <select
-              aria-label='Model'
-              value={model}
-              onChange={(event) => setModel(event.target.value)}
-              style={FILTER_CONTROL_STYLE}
-            >
-              <option value='all'>All models</option>
-              {modelOptions.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label style={FILTER_LABEL_STYLE}>
-            Alias
-            <select
-              aria-label='Alias'
-              value={alias}
-              onChange={(event) => setAlias(event.target.value)}
-              style={FILTER_CONTROL_STYLE}
-            >
-              <option value='all'>All aliases</option>
-              {aliasOptions.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label style={FILTER_LABEL_STYLE}>
-            Route flag
-            <select
-              aria-label='Route flag'
-              value={routeFlag}
-              onChange={(event) => setRouteFlag(event.target.value)}
-              style={FILTER_CONTROL_STYLE}
-            >
-              <option value='all'>All route flags</option>
-              {ROUTE_FLAGS.map((flag) => (
-                <option key={flag} value={flag}>
-                  {flag}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label style={FILTER_LABEL_STYLE}>
-            Environment
-            <input
-              aria-label='Environment'
-              value={environment}
-              onChange={(event) => setEnvironment(event.target.value)}
-              style={FILTER_CONTROL_STYLE}
-            />
-          </label>
-          <label style={FILTER_LABEL_STYLE}>
-            Phase
-            <select
-              aria-label='Phase'
-              value={phase}
-              onChange={(event) => setPhase(event.target.value)}
-              style={FILTER_CONTROL_STYLE}
-            >
-              <option value='all'>All phases</option>
-              {PHASES.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label style={FILTER_LABEL_STYLE}>
-            Baseline
-            <select
-              aria-label='Baseline'
-              value={baseline}
-              onChange={(event) => setBaseline(event.target.value)}
-              style={FILTER_CONTROL_STYLE}
-            >
-              <option value='true'>baseline</option>
-              <option value='false'>non-baseline</option>
-              <option value='all'>all</option>
-            </select>
-          </label>
-          <label style={FILTER_LABEL_STYLE}>
-            First follow-up
-            <select
-              aria-label='First follow-up'
-              value={firstFollowup}
-              onChange={(event) => setFirstFollowup(event.target.value)}
-              style={FILTER_CONTROL_STYLE}
-            >
-              <option value='all'>All follow-ups</option>
-              <option value='first'>first follow-up</option>
-              <option value='later'>later</option>
-              <option value='unknown'>unknown</option>
-            </select>
-          </label>
-          <label style={FILTER_LABEL_STYLE}>
-            History
-            <select
-              aria-label='History'
-              value={historyKind}
-              onChange={(event) => setHistoryKind(event.target.value)}
-              style={FILTER_CONTROL_STYLE}
-            >
-              <option value='all'>All history kinds</option>
-              {HISTORY_KINDS.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div style={FILTER_FIELDS_STYLE}>
+            <label style={FILTER_LABEL_STYLE}>
+              Provider
+              <select
+                aria-label='Provider'
+                value={provider}
+                onChange={(event) => setProvider(event.target.value)}
+                style={FILTER_CONTROL_STYLE}
+              >
+                <option value='all'>All providers</option>
+                {providerOptions.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={FILTER_LABEL_STYLE}>
+              Model
+              <select
+                aria-label='Model'
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+                style={FILTER_CONTROL_STYLE}
+              >
+                <option value='all'>All models</option>
+                {modelOptions.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={FILTER_LABEL_STYLE}>
+              Alias
+              <select
+                aria-label='Alias'
+                value={alias}
+                onChange={(event) => setAlias(event.target.value)}
+                style={FILTER_CONTROL_STYLE}
+              >
+                <option value='all'>All aliases</option>
+                {aliasOptions.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={FILTER_LABEL_STYLE}>
+              Route flag
+              <select
+                aria-label='Route flag'
+                value={routeFlag}
+                onChange={(event) => setRouteFlag(event.target.value)}
+                style={FILTER_CONTROL_STYLE}
+              >
+                <option value='all'>All route flags</option>
+                {ROUTE_FLAGS.map((flag) => (
+                  <option key={flag} value={flag}>
+                    {flag}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={FILTER_LABEL_STYLE}>
+              Environment
+              <input
+                aria-label='Environment'
+                value={environment}
+                onChange={(event) => setEnvironment(event.target.value)}
+                style={FILTER_CONTROL_STYLE}
+              />
+            </label>
+            <label style={FILTER_LABEL_STYLE}>
+              Phase
+              <select
+                aria-label='Phase'
+                value={phase}
+                onChange={(event) => setPhase(event.target.value)}
+                style={FILTER_CONTROL_STYLE}
+              >
+                <option value='all'>All phases</option>
+                {PHASES.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={FILTER_LABEL_STYLE}>
+              Baseline
+              <select
+                aria-label='Baseline'
+                value={baseline}
+                onChange={(event) => setBaseline(event.target.value)}
+                style={FILTER_CONTROL_STYLE}
+              >
+                <option value='true'>baseline</option>
+                <option value='false'>non-baseline</option>
+                <option value='all'>all</option>
+              </select>
+            </label>
+            <label style={FILTER_LABEL_STYLE}>
+              First follow-up
+              <select
+                aria-label='First follow-up'
+                value={firstFollowup}
+                onChange={(event) => setFirstFollowup(event.target.value)}
+                style={FILTER_CONTROL_STYLE}
+              >
+                <option value='all'>All follow-ups</option>
+                <option value='first'>first follow-up</option>
+                <option value='later'>later</option>
+                <option value='unknown'>unknown</option>
+              </select>
+            </label>
+            <label style={FILTER_LABEL_STYLE}>
+              History
+              <select
+                aria-label='History'
+                value={historyKind}
+                onChange={(event) => setHistoryKind(event.target.value)}
+                style={FILTER_CONTROL_STYLE}
+              >
+                <option value='all'>All history kinds</option>
+                {HISTORY_KINDS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           {otherError !== undefined ? <p>Report error {otherError}</p> : null}
           {showGroups
             ? coverageRows.map((row) => (
