@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "groups": [
+    {
+      "provider": "muse",
+      "model": "muse-2",
+      "alias": "alias-muse",
+      "workload": "ordinary",
+      "phase": "warm",
+      "first_followup": false,
+      "history_kind": "continuing",
+      "route": {
+        "paid": null,
+        "free": false,
+        "direct": true,
+        "aliased": false,
+        "codex_via_grok": false
+      },
+      "attempts": 4,
+      "measured": 3,
+      "hits": 2,
+      "misses": 1,
+      "unknown": 1,
+      "ineligible": null,
+      "input_tokens": 1000,
+      "cached_tokens": 250,
+      "write_tokens": 40,
+      "uncached_input_tokens": 750,
+      "hit_rate": 0.666667,
+      "hit_rate_numerator": 2,
+      "hit_rate_denominator": 3,
+      "token_reuse": 0.25,
+      "token_reuse_numerator": 250,
+      "token_reuse_denominator": 1000,
+      "latency_ms": null,
+      "estimated_cost_usd": null,
+      "price_basis": null,
+      "observed_cost_usd": null,
+      "prefix_change_measured": 0,
+      "unexplained_prefix_changes": 0
+    },
+    {
+      "provider": "nous",
+      "model": "nous-free",
+      "alias": null,
+      "workload": "validation",
+      "phase": "cold",
+      "first_followup": null,
+      "history_kind": "new",
+      "route": {
+        "paid": null,
+        "free": false,
+        "direct": true,
+        "aliased": false,
+        "codex_via_grok": false
+      },
+      "attempts": 2,
+      "measured": 0,
+      "hits": 0,
+      "misses": 0,
+      "unknown": 2,
+      "ineligible": null,
+      "input_tokens": null,
+      "cached_tokens": null,
+      "write_tokens": null,
+      "uncached_input_tokens": null,
+      "hit_rate": null,
+      "hit_rate_numerator": null,
+      "hit_rate_denominator": null,
+      "token_reuse": null,
+      "token_reuse_numerator": null,
+      "token_reuse_denominator": null,
+      "latency_ms": null,
+      "estimated_cost_usd": null,
+      "price_basis": null,
+      "observed_cost_usd": null
+    },
+    {
+      "provider": "xai",
+      "model": "grok-3",
+      "alias": "grok",
+      "workload": "subagent",
+      "phase": "post_compaction",
+      "first_followup": true,
+      "history_kind": "idle",
+      "route": {
+        "paid": null,
+        "free": false,
+        "direct": false,
+        "aliased": false,
+        "codex_via_grok": true
+      },
+      "attempts": 4,
+      "measured": 4,
+      "hits": 1,
+      "misses": 3,
+      "unknown": 0,
+      "ineligible": null,
+      "input_tokens": 400,
+      "cached_tokens": 0,
+      "write_tokens": 80,
+      "uncached_input_tokens": 400,
+      "hit_rate": 0.25,
+      "hit_rate_numerator": 1,
+      "hit_rate_denominator": 4,
+      "token_reuse": 0,
+      "token_reuse_numerator": 0,
+      "token_reuse_denominator": 400,
+      "latency_ms": null,
+      "estimated_cost_usd": 0.12,
+      "price_basis": "observed_response_cost",
+      "observed_cost_usd": null
+    }
+  ],
+  "details": [
+    {
+      "call_id": "att-9",
+      "predecessor_call_id": "att-8",
+      "session_id": "sess-1",
+      "gap_seconds": 120,
+      "outcome": "miss",
+      "miss_reason": null,
+      "settings_changed": ["toolset"],
+      "evidence_limits": ["no_raw_content"],
+      "current": {
+        "input_tokens": 100,
+        "cached_tokens": 0,
+        "write_tokens": 10,
+        "uncached_input_tokens": 100
+      },
+      "predecessor": {
+        "input_tokens": 80,
+        "cached_tokens": 20,
+        "write_tokens": 0,
+        "uncached_input_tokens": 60
+      },
+      "timing": {
+        "start_time": "2026-12-16T01:00:00.000Z"
+      },
+      "route": {
+        "paid": null,
+        "free": false,
+        "direct": true,
+        "aliased": false,
+        "codex_via_grok": false
+      }
+    }
+  ],
+  "coverage": {
+    "completeness": "gapped",
+    "truncation": {
+      "groups": false,
+      "details": false
+    },
+    "gaps": [
+      {
+        "kind": "missing_counters",
+        "call_id": null,
+        "session_id": null
+      }
+    ]
+  }
+}
