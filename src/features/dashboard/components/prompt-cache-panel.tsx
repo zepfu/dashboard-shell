@@ -2,7 +2,7 @@
  * Prompt-cache windows, populations, and published-field miss drill-down.
  * Rates come from the report. This module does not read the clock.
  */
-import { useMemo, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useState, type ReactElement } from 'react'
 
 export type PromptCacheLoadError = 'prompt_cache_contract_unavailable'
 
@@ -109,7 +109,8 @@ export interface PromptCacheReport {
 }
 
 export interface PromptCachePanelProps {
-  report: PromptCacheReport | null
+  /** Undefined loads the report API. Null is controlled and does not fetch. */
+  report?: PromptCacheReport | null
   now: string
   loadError?: PromptCacheLoadError
 }
@@ -300,6 +301,118 @@ function uniqueSorted(values: Array<string | null | undefined>): string[] {
   return [...found].sort((left, right) => left.localeCompare(right))
 }
 
+const PROMPT_CACHE_ENDPOINT = '/api/shell/reports/prompt-cache'
+const PROMPT_CACHE_ENVIRONMENT = 'litellm-alpha'
+
+class PromptCacheRequestError extends Error {
+  readonly code: string
+
+  constructor(code: string) {
+    super(code)
+    this.name = 'PromptCacheRequestError'
+    this.code = code
+  }
+}
+
+function promptCacheRequestUrl(
+  since: string,
+  until: string,
+  workload: string
+): string {
+  const params = new URLSearchParams({
+    since,
+    until,
+    environment: PROMPT_CACHE_ENVIRONMENT,
+    workload,
+    details: 'true',
+  })
+  return `${PROMPT_CACHE_ENDPOINT}?${params.toString()}`
+}
+
+function readErrorCode(body: unknown, status: number): string {
+  if (body !== null && typeof body === 'object') {
+    const record = body as { error?: unknown; code?: unknown }
+    if (typeof record.error === 'string' && record.error !== '') {
+      return record.error
+    }
+    if (typeof record.code === 'string' && record.code !== '')
+      return record.code
+  }
+  return `http_${status}`
+}
+
+function isPromptCacheReport(value: unknown): value is PromptCacheReport {
+  if (value === null || typeof value !== 'object') return false
+  const record = value as {
+    schema_version?: unknown
+    groups?: unknown
+    details?: unknown
+  }
+  return record.schema_version === 1 && Array.isArray(record.groups)
+}
+
+async function readResponseJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json()
+  } catch {
+    return null
+  }
+}
+
+async function fetchPromptCacheReport(
+  url: string,
+  signal: AbortSignal
+): Promise<PromptCacheReport> {
+  const response = await fetch(url, {
+    signal,
+    headers: { Accept: 'application/json' },
+  })
+  const body = await readResponseJson(response)
+  if (!response.ok) {
+    throw new PromptCacheRequestError(readErrorCode(body, response.status))
+  }
+  if (!isPromptCacheReport(body)) {
+    throw new PromptCacheRequestError('prompt_cache_schema_unsupported')
+  }
+  return {
+    schema_version: 1,
+    environment: typeof body.environment === 'string' ? body.environment : null,
+    groups: body.groups,
+    details: Array.isArray(body.details) ? body.details : [],
+    coverage: body.coverage,
+  }
+}
+
+function mergePromptCacheReports(
+  reports: PromptCacheReport[]
+): PromptCacheReport {
+  return {
+    schema_version: 1,
+    environment: PROMPT_CACHE_ENVIRONMENT,
+    groups: reports.flatMap((item) => item.groups),
+    details: reports.flatMap((item) => item.details),
+    coverage: reports.find((item) => item.coverage !== undefined)?.coverage,
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError'
+}
+
+const EMPTY_PROMPT_CACHE_REPORT: PromptCacheReport = {
+  schema_version: 1,
+  environment: PROMPT_CACHE_ENVIRONMENT,
+  groups: [],
+  details: [],
+}
+
+interface RemotePromptCache {
+  key: string
+  status: 'ready' | 'error'
+  report?: PromptCacheReport
+  code?: string
+}
+
 function groupKey(group: PromptCacheGroup): string {
   return [
     group.provider,
@@ -459,8 +572,75 @@ export function PromptCachePanel({
   const [firstFollowup, setFirstFollowup] = useState('all')
   const [historyKind, setHistoryKind] = useState('all')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [remote, setRemote] = useState<RemotePromptCache | null>(null)
 
   const range = formatWindow(now, WINDOW_MS[windowId])
+  const workloadKey = [...workloads].sort().join(',')
+  const requestKey = `${range.since}\u0000${range.until}\u0000${workloadKey}`
+  const shouldFetch = report === undefined && loadError === undefined
+
+  useEffect(() => {
+    if (!shouldFetch || workloadKey === '') return
+    const controller = new AbortController()
+    let cancelled = false
+    const requestedWorkloads = workloadKey.split(',')
+    const key = requestKey
+    const since = range.since
+    const until = range.until
+    const run = async (): Promise<void> => {
+      try {
+        const loaded = await Promise.all(
+          requestedWorkloads.map((workload) =>
+            fetchPromptCacheReport(
+              promptCacheRequestUrl(since, until, workload),
+              controller.signal
+            )
+          )
+        )
+        if (cancelled) return
+        setRemote({
+          key,
+          status: 'ready',
+          report: mergePromptCacheReports(loaded),
+        })
+      } catch (error) {
+        if (cancelled || isAbortError(error)) return
+        const code =
+          error instanceof PromptCacheRequestError
+            ? error.code
+            : 'prompt_cache_fetch_failed'
+        setRemote({ key, status: 'error', code })
+      }
+    }
+    void run()
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [shouldFetch, workloadKey, requestKey, range.since, range.until])
+
+  const activeReport =
+    report !== undefined
+      ? report
+      : workloadKey === ''
+        ? EMPTY_PROMPT_CACHE_REPORT
+        : remote?.key === requestKey && remote.status === 'ready'
+          ? (remote.report ?? null)
+          : null
+  const remoteError =
+    report === undefined &&
+    remote?.key === requestKey &&
+    remote.status === 'error'
+      ? remote.code
+      : undefined
+  const loading =
+    shouldFetch &&
+    workloadKey !== '' &&
+    !(
+      remote?.key === requestKey &&
+      (remote.status === 'ready' || remote.status === 'error')
+    )
+
   const filters = useMemo<FilterState>(
     () => ({
       workloads,
@@ -487,9 +667,11 @@ export function PromptCachePanel({
   )
 
   const populationGroups = useMemo(() => {
-    if (report === null || loadError !== undefined) return []
-    return report.groups.filter((group) => matchesBase(group, report, filters))
-  }, [report, loadError, filters])
+    if (activeReport === null || loadError !== undefined) return []
+    return activeReport.groups.filter((group) =>
+      matchesBase(group, activeReport, filters)
+    )
+  }, [activeReport, loadError, filters])
 
   const visibleGroups = useMemo(
     () =>
@@ -527,18 +709,18 @@ export function PromptCachePanel({
 
   const details = useMemo(() => {
     if (
-      report === null ||
+      activeReport === null ||
       loadError !== undefined ||
       selectedGroup === undefined
     ) {
       return []
     }
     const flags = routeFlagKey(selectedGroup.route)
-    return report.details.filter(
+    return activeReport.details.filter(
       (detail) =>
         detail.outcome === 'miss' && routeFlagKey(detail.route) === flags
     )
-  }, [report, loadError, selectedGroup])
+  }, [activeReport, loadError, selectedGroup])
 
   const providerOptions = uniqueSorted(
     populationGroups.map((group) => group.provider)
@@ -555,11 +737,13 @@ export function PromptCachePanel({
     populationGroups.map((group) => group.alias)
   )
   const environmentOptions = uniqueSorted(
-    report === null
+    activeReport === null
       ? []
       : [
-          report.environment,
-          ...report.groups.map((group) => groupEnvironment(group, report)),
+          activeReport.environment,
+          ...activeReport.groups.map((group) =>
+            groupEnvironment(group, activeReport)
+          ),
         ]
   )
 
@@ -571,9 +755,17 @@ export function PromptCachePanel({
     )
   }
 
-  const contractMissing = loadError === 'prompt_cache_contract_unavailable'
-  const showGroups = report !== null && !contractMissing
-  const coverage = report?.coverage
+  const contractMissing =
+    loadError === 'prompt_cache_contract_unavailable' ||
+    remoteError === 'prompt_cache_contract_unavailable'
+  const otherError =
+    remoteError !== undefined &&
+    remoteError !== 'prompt_cache_contract_unavailable'
+      ? remoteError
+      : undefined
+  const showGroups =
+    activeReport !== null && !contractMissing && otherError === undefined
+  const coverage = activeReport?.coverage
 
   return (
     <section
@@ -613,6 +805,8 @@ export function PromptCachePanel({
       </p>
       {contractMissing ? (
         <p>The published report is unavailable.</p>
+      ) : otherError !== undefined ? (
+        <p>Report error {otherError}</p>
       ) : (
         <>
           <div role='group' aria-label='Workload'>
@@ -777,6 +971,8 @@ export function PromptCachePanel({
                 }}
               />
             ))
+          ) : loading ? (
+            <p>loading</p>
           ) : (
             <p>no traffic</p>
           )}

@@ -62,7 +62,13 @@ const MODEL_ROWS: ModelRow[] = [
 // ---------------------------------------------------------------------------
 
 test('test_comparison_panel_renders_provider_rows', () => {
-  render(<ComparisonPanel providers={PROVIDERS} modelRows={MODEL_ROWS} />)
+  render(
+    <ComparisonPanel
+      promptCacheReport={null}
+      providers={PROVIDERS}
+      modelRows={MODEL_ROWS}
+    />
+  )
 
   // Both provider names should use their stable display labels.
   expect(screen.getByText('Anthropic')).toBeTruthy()
@@ -71,7 +77,13 @@ test('test_comparison_panel_renders_provider_rows', () => {
 
 test('test_comparison_panel_burn_defaults_to_period_1_day', () => {
   // Without periodDays prop (default=1), burn = totalCost / 1 = totalCost
-  render(<ComparisonPanel providers={PROVIDERS} modelRows={MODEL_ROWS} />)
+  render(
+    <ComparisonPanel
+      promptCacheReport={null}
+      providers={PROVIDERS}
+      modelRows={MODEL_ROWS}
+    />
+  )
 
   // Anthropic burn = 70 / 1 = 70.00
   expect(screen.getByText(formatUsd(70))).toBeTruthy()
@@ -83,6 +95,7 @@ test('test_comparison_panel_burn_uses_period_days_when_provided', () => {
   // With periodDays=7, burn = totalCost / 7
   render(
     <ComparisonPanel
+      promptCacheReport={null}
       providers={PROVIDERS}
       modelRows={MODEL_ROWS}
       periodDays={7}
@@ -99,6 +112,7 @@ test('test_comparison_panel_burn_divides_by_14_day_window', () => {
   // 14-day window: burn = totalCost / 14
   render(
     <ComparisonPanel
+      promptCacheReport={null}
       providers={PROVIDERS}
       modelRows={MODEL_ROWS}
       periodDays={14}
@@ -112,7 +126,13 @@ test('test_comparison_panel_burn_divides_by_14_day_window', () => {
 })
 
 test('test_comparison_panel_title_reflects_period_days_1', () => {
-  render(<ComparisonPanel providers={PROVIDERS} modelRows={MODEL_ROWS} />)
+  render(
+    <ComparisonPanel
+      promptCacheReport={null}
+      providers={PROVIDERS}
+      modelRows={MODEL_ROWS}
+    />
+  )
 
   // Default 1-day: title should contain "1-day"
   const title = screen.getByText(/provider comparison/i)
@@ -122,6 +142,7 @@ test('test_comparison_panel_title_reflects_period_days_1', () => {
 test('test_comparison_panel_title_reflects_period_days_7', () => {
   render(
     <ComparisonPanel
+      promptCacheReport={null}
       providers={PROVIDERS}
       modelRows={MODEL_ROWS}
       periodDays={7}
@@ -136,6 +157,7 @@ test('test_comparison_panel_title_reflects_period_days_7', () => {
 test('test_comparison_panel_footer_reflects_period_label', () => {
   render(
     <ComparisonPanel
+      promptCacheReport={null}
       providers={PROVIDERS}
       modelRows={MODEL_ROWS}
       periodDays={30}
@@ -158,7 +180,13 @@ test('test_comparison_panel_footer_reflects_period_label', () => {
 })
 
 test('test_comparison_panel_mounts_prompt_cache_panel_without_report', () => {
-  render(<ComparisonPanel providers={PROVIDERS} modelRows={MODEL_ROWS} />)
+  render(
+    <ComparisonPanel
+      promptCacheReport={null}
+      providers={PROVIDERS}
+      modelRows={MODEL_ROWS}
+    />
+  )
 
   expect(screen.getByRole('region', { name: 'Prompt cache' })).toBeTruthy()
   expect(screen.getByText('no traffic')).toBeTruthy()
@@ -167,7 +195,11 @@ test('test_comparison_panel_mounts_prompt_cache_panel_without_report', () => {
 
 test('test_comparison_panel_renders_eight_columns', () => {
   const { container } = render(
-    <ComparisonPanel providers={PROVIDERS} modelRows={MODEL_ROWS} />
+    <ComparisonPanel
+      promptCacheReport={null}
+      providers={PROVIDERS}
+      modelRows={MODEL_ROWS}
+    />
   )
 
   const headers = container.querySelectorAll('th')
@@ -177,7 +209,11 @@ test('test_comparison_panel_renders_eight_columns', () => {
 
 test('test_comparison_panel_empty_providers_renders_no_rows', () => {
   const { container } = render(
-    <ComparisonPanel providers={[]} modelRows={MODEL_ROWS} />
+    <ComparisonPanel
+      promptCacheReport={null}
+      providers={[]}
+      modelRows={MODEL_ROWS}
+    />
   )
 
   const bodyRows = container.querySelectorAll('tbody tr')
@@ -189,6 +225,7 @@ test('test_comparison_panel_zero_cost_burn_is_zero', () => {
 
   render(
     <ComparisonPanel
+      promptCacheReport={null}
       providers={['anthropic']}
       modelRows={zeroRows}
       periodDays={7}
@@ -248,6 +285,7 @@ test('D1-497_comparison_cost_delta_hides_only_when_either_period_lacks_persisted
 
   render(
     <ComparisonPanel
+      promptCacheReport={null}
       providers={['anthropic']}
       modelRows={currentRows}
       priorStats={priorStats}
@@ -367,6 +405,7 @@ const PRIOR_STATS: ProviderCurrentStats[] = [
 test('test_comparison_panel_delta_cost_renders_signed_pct_when_prior_provided', () => {
   render(
     <ComparisonPanel
+      promptCacheReport={null}
       providers={PROVIDERS}
       modelRows={MODEL_ROWS}
       priorStats={PRIOR_STATS}
@@ -380,7 +419,11 @@ test('test_comparison_panel_delta_cost_renders_signed_pct_when_prior_provided', 
 
 test('test_comparison_panel_falls_back_to_dash_when_no_prior_stats', () => {
   const { container } = render(
-    <ComparisonPanel providers={PROVIDERS} modelRows={MODEL_ROWS} />
+    <ComparisonPanel
+      promptCacheReport={null}
+      providers={PROVIDERS}
+      modelRows={MODEL_ROWS}
+    />
   )
   // All four Δ columns render '—' when priorStats absent; also Cache % when avgCachePct=0
   const allTds = Array.from(container.querySelectorAll('tbody td'))
@@ -407,6 +450,7 @@ test('test_comparison_panel_falls_back_to_dash_for_missing_provider_in_prior', (
   const partialPrior: ProviderCurrentStats[] = [PRIOR_STATS[0]]
   const { container: partialContainer } = render(
     <ComparisonPanel
+      promptCacheReport={null}
       providers={PROVIDERS}
       modelRows={MODEL_ROWS}
       priorStats={partialPrior}
@@ -587,6 +631,7 @@ test('test_delta_zero_prior_renders_new_not_dash', () => {
 
   render(
     <ComparisonPanel
+      promptCacheReport={null}
       providers={['anthropic']}
       modelRows={currentRows}
       priorStats={priorStats}
@@ -632,6 +677,7 @@ test('test_comparison_sparkline_color_per_provider', () => {
 
   const { container } = render(
     <ComparisonPanel
+      promptCacheReport={null}
       providers={['anthropic', 'openai']}
       modelRows={rows}
       trendBuckets={trendBuckets}

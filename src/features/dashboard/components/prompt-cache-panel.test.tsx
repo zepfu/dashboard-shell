@@ -1,4 +1,10 @@
-import { cleanup, render, screen, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import {
@@ -11,6 +17,23 @@ import fixtureJson from './prompt-cache-panel.fixture.json'
 
 const NOW = '2026-12-16T12:00:00.000Z'
 const fixture = fixtureJson as PromptCacheReport
+
+const fetchMock = vi.fn()
+let expectNoFetch = true
+
+beforeEach(() => {
+  expectNoFetch = true
+  fetchMock.mockReset()
+  fetchMock.mockImplementation(() => {
+    throw new Error('unexpected fetch')
+  })
+  vi.stubGlobal('fetch', fetchMock)
+})
+
+afterEach(() => {
+  if (expectNoFetch) expect(fetchMock).not.toHaveBeenCalled()
+  vi.unstubAllGlobals()
+})
 
 function renderPanel(
   report: PromptCacheReport | null = fixture,
@@ -323,6 +346,71 @@ test('published report unavailable invents no cache numbers', () => {
   expect(screen.queryByText('no traffic')).toBeNull()
   expect(screen.queryByTestId('request-hit-rate')).toBeNull()
   expect(screen.queryByText('0.12')).toBeNull()
+})
+
+test('null report does not fetch', () => {
+  renderPanel(null)
+  expect(screen.getByText('no traffic')).toBeTruthy()
+  expect(screen.queryByTestId('request-hit-rate')).toBeNull()
+})
+
+test('undefined report loads the published prompt-cache report', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const workload = new URL(
+      String(input),
+      'http://localhost'
+    ).searchParams.get('workload')
+    const groups =
+      workload === 'ordinary'
+        ? [
+            {
+              ...fixture.groups[0],
+              provider: 'live',
+              model: 'live-model',
+              workload: 'ordinary',
+            },
+          ]
+        : []
+    return Promise.resolve(
+      new Response(JSON.stringify({ schema_version: 1, groups, details: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    )
+  })
+
+  render(<PromptCachePanel now={NOW} />)
+
+  expect(
+    await screen.findByRole('article', { name: 'live live-model' })
+  ).toBeTruthy()
+  const urls = () => fetchMock.mock.calls.map((call) => String(call[0]))
+  expect(
+    urls().some((url) => url.includes('/api/shell/reports/prompt-cache'))
+  ).toBe(true)
+  expect(urls().some((url) => url.includes('environment=litellm-alpha'))).toBe(
+    true
+  )
+  expect(urls().some((url) => url.includes('details=true'))).toBe(true)
+  expect(urls().some((url) => url.includes('workload=ordinary'))).toBe(true)
+
+  const callsBeforeWindow = fetchMock.mock.calls.length
+  await user.click(screen.getByRole('button', { name: '1h' }))
+  await waitFor(() => {
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(callsBeforeWindow)
+  })
+  expect(
+    urls().some((url) => url.includes('2026-12-16T11%3A00%3A00.000Z'))
+  ).toBe(true)
+
+  await user.click(screen.getByRole('checkbox', { name: 'review' }))
+  await waitFor(() => {
+    expect(urls().some((url) => url.includes('workload=auto_review'))).toBe(
+      true
+    )
+  })
 })
 
 test('null predecessor renders the words no predecessor', async () => {

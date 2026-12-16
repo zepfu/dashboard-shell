@@ -101,8 +101,8 @@ interface ComparisonPanelProps {
    */
   priorStats?: ProviderCurrentStats[]
   /**
-   * Published prompt-cache report. Null until the parent has a report.
-   * The panel distinguishes request hit rate from input-token reuse.
+   * Published prompt-cache report. Omit it to load the report API.
+   * Null is explicit and does not fetch.
    */
   promptCacheReport?: PromptCacheReport | null
   /** ISO clock for the prompt-cache window. Omit to avoid a live clock read. */
@@ -233,7 +233,7 @@ export function ComparisonPanel({
   trendBuckets,
   periodDays = 1,
   priorStats,
-  promptCacheReport = null,
+  promptCacheReport,
   now,
   promptCacheLoadError,
 }: ComparisonPanelProps): ReactElement {
