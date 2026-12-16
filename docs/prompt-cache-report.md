@@ -79,10 +79,31 @@ a cause or an evidence gap. Optional short strings `comparison_reason`,
 when the producer sends them. A missing value stays null. The row does
 not include raw prompts, keys, or message bodies.
 
+The detail request omits `provider`, `model`, `endpoint`, `phase`,
+`workload`, `alias`, `account_scope`, and `revision` unless the value is
+a non-empty string other than `null`. It never sends `group_ref`.
+`group_limit` still bounds groups and `limit` still bounds details.
+After the response, the panel shows only details whose `group_ref`
+equals the selected group's `group_ref` when that group has one. It does
+not show another group's calls. If that group has misses but its
+`group_ref` is absent from the returned details, or `truncation.details`
+is true, the miss list is limited. That empty miss list does not say the
+window has no traffic. When `group_ref` is absent and the returned
+identity is not unique, the panel says the detail scope is not unique.
+
 Session diagnostics uses `YYYY-MM-DD` UTC calendar dates, the panel
 environment, and one session id. An ISO instant is not a valid date. A
-session id that contains a comma is not requested, and the panel says
-diagnostics are unavailable.
+session id that is null, not a string, empty, or contains a comma is not
+requested, and the panel says diagnostics are unavailable. A null session
+is not requested and renders as session not recorded. A successful
+response shows the row count and, for each returned row, only the
+provider, model, `start_time` or `created_at`, and short diagnostic flag
+names, plus whether the detail `call_id` equals that row's
+`litellm_call_id`. It links to the same session-diagnostics URL with
+`from`, `to`, `environment`, and that one `session_id`. It does not
+render prompts, messages, API keys, `client_ip`, body hashes, oauth
+fields, or raw objects. If the call id is not in the returned rows, the
+panel says the call was not in the scoped sample.
 
 ## Install
 

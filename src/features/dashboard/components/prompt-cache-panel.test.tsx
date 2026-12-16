@@ -888,7 +888,7 @@ test('a null alias detail response with two groups is not unique', async () => {
     .find((url) => url.includes('provider=live'))
   const parsed = new URL(detailUrl ?? '', 'http://localhost')
   expect(parsed.searchParams.get('model')).toBe('live-model')
-  expect(parsed.searchParams.get('endpoint')).toBe('')
+  expect(parsed.searchParams.has('endpoint')).toBe(false)
   expect(parsed.searchParams.get('workload')).toBe('ordinary')
   expect(parsed.searchParams.get('phase')).toBe('warm')
   expect(parsed.searchParams.has('alias')).toBe(false)
@@ -1170,6 +1170,207 @@ test('session diagnostics sends UTC dates and the environment control', async ()
   expect(parsed.searchParams.get('from')).toBe('2026-12-16')
   expect(parsed.searchParams.get('to')).toBe('2026-12-16')
   expect(parsed.searchParams.get('environment')).toBe('litellm-beta')
+})
+
+test('null provider, model, and endpoint filters are omitted', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  const group = {
+    ...fixture.groups[0]!,
+    provider: null,
+    model: null,
+    endpoint: null,
+    phase: 'null',
+    alias: null,
+  } as PromptCacheGroup
+  fetchMock.mockImplementation(() =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          schema_version: 1,
+          groups: [group],
+          details: [],
+          coverage: {
+            completeness: 'complete',
+            truncation: { groups: false, details: false },
+            gaps: [],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  )
+
+  render(<PromptCachePanel now={NOW} />)
+  const card = await screen.findByRole('article', { name: 'null null' })
+  await user.click(within(card).getByRole('button', { name: /Select/ }))
+  await waitFor(() => {
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(1)
+  })
+  for (const call of fetchMock.mock.calls) {
+    const params = new URL(String(call[0]), 'http://localhost').searchParams
+    expect(params.has('provider')).toBe(false)
+    expect(params.has('model')).toBe(false)
+    expect(params.has('endpoint')).toBe(false)
+    expect(params.has('phase')).toBe(false)
+    expect(params.has('group_ref')).toBe(false)
+    expect(params.toString()).not.toContain('=null')
+  }
+})
+
+test('detail response attributes misses only to the selected group_ref', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  const selected: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    provider: 'live',
+    model: 'live-model',
+    endpoint: null,
+    alias: 'alias-live',
+    group_ref: 'g-left',
+    misses: 4,
+  }
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    const isDetail = url.searchParams.get('provider') === 'live'
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          schema_version: 1,
+          summary: {
+            measured: 4,
+            hits: 0,
+            misses: 4,
+            groups_total: 1,
+            groups_returned: 1,
+            details_total: 1,
+            details_returned: 1,
+          },
+          groups: isDetail
+            ? [
+                selected,
+                { ...selected, model: 'other-model', group_ref: 'g-right' },
+              ]
+            : [selected],
+          details: isDetail
+            ? [
+                {
+                  ...fixture.details[0],
+                  group_ref: 'g-right',
+                  call_id: 'other-call',
+                  session_id: 'sess-other',
+                  outcome: 'miss',
+                },
+              ]
+            : [],
+          coverage: {
+            completeness: 'complete',
+            truncation: { groups: false, details: false },
+            gaps: [],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  })
+
+  render(<PromptCachePanel now={NOW} />)
+  await user.click(
+    await screen.findByRole('button', { name: 'Select live live-model' })
+  )
+  expect(await screen.findByText('The miss list is limited.')).toBeTruthy()
+  expect(screen.queryByRole('article', { name: 'Call other-call' })).toBeNull()
+  expect(screen.queryByText('detail scope is not unique')).toBeNull()
+  expect(document.body.textContent).not.toContain('sess-other')
+  expect(screen.queryByText(/window has no traffic/i)).toBeNull()
+  expect(screen.queryByText('no traffic')).toBeNull()
+  const detailUrl = fetchMock.mock.calls
+    .map((call) => String(call[0]))
+    .find((url) => url.includes('provider=live'))
+  const parsed = new URL(detailUrl ?? '', 'http://localhost')
+  expect(parsed.searchParams.has('endpoint')).toBe(false)
+  expect(parsed.searchParams.has('group_ref')).toBe(false)
+  expect(parsed.searchParams.get('endpoint')).not.toBe('')
+})
+
+test('a null session id does not fetch diagnostics', async () => {
+  const user = userEvent.setup()
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [{ ...fixture.details[0]!, session_id: null }],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  expect(screen.getByText('session not recorded')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: /session not recorded/ }))
+  expect(await screen.findByText('diagnostics unavailable')).toBeTruthy()
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
+test('session diagnostics shows safe fields and a scoped link', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (!url.includes('/api/shell/reports/usage/session-diagnostics')) {
+      throw new Error(`unexpected fetch ${url}`)
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          prompt: 'SECRET_PROMPT',
+          api_key: 'sk-SECRET',
+          messages: [{ content: 'SECRET_MESSAGE' }],
+          client_ip: '203.0.113.10',
+          request_body_sha256: 'body-hash-secret',
+          grok_oauth: { token: 'oauth-secret' },
+          sessionDiagnostics: [
+            {
+              provider: 'diag-provider',
+              model: 'diag-model',
+              start_time: '2026-12-16T01:00:00.000Z',
+              diagnostic_flags: [
+                'alias_routing',
+                { secret: true },
+                'do not render this prompt',
+              ],
+              litellm_call_id: 'other-call',
+              prompt: 'SECRET_PROMPT',
+              client_ip: '203.0.113.10',
+              messages: [{ content: 'SECRET_MESSAGE' }],
+              api_key: 'sk-SECRET',
+              grok_oauth: { access_token: 'oauth-secret' },
+              request_body_sha256: 'body-hash-secret',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  })
+  renderPanel({
+    ...fixture,
+    groups: [fixture.groups[0]!],
+    details: [fixture.details[0]!],
+  })
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+  await user.click(screen.getByRole('button', { name: /sess-1/ }))
+  expect(await screen.findByText('Session sess-1 diagnostics 1')).toBeTruthy()
+  expect(screen.getByText(/diag-provider/)).toBeTruthy()
+  expect(screen.getByText(/diag-model/)).toBeTruthy()
+  expect(screen.getByText('the call was not in the scoped sample')).toBeTruthy()
+  const link = screen.getByRole('link', { name: 'Session diagnostics' })
+  expect(link.getAttribute('href')).toMatch(/from=\d{4}-\d{2}-\d{2}/)
+  expect(link.getAttribute('href')).toContain(
+    '/api/shell/reports/usage/session-diagnostics'
+  )
+  expect(document.body.textContent).not.toContain('SECRET_PROMPT')
+  expect(document.body.textContent).not.toContain('SECRET_MESSAGE')
+  expect(document.body.textContent).not.toContain('sk-SECRET')
+  expect(document.body.textContent).not.toContain('203.0.113.10')
+  expect(document.body.textContent).not.toContain('oauth-secret')
+  expect(document.body.textContent).not.toContain('body-hash-secret')
+  expect(document.body.textContent).not.toContain('do not render this prompt')
 })
 
 test('a comma session id does not fetch diagnostics', async () => {
