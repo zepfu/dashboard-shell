@@ -363,6 +363,10 @@ function uniqueSorted(values: Array<string | null | undefined>): string[] {
 
 const PROMPT_CACHE_ENDPOINT = '/api/shell/reports/prompt-cache'
 const PROMPT_CACHE_ENVIRONMENT = 'litellm-alpha'
+/** Groups only. Independent of `limit`, which bounds details. */
+const PROMPT_CACHE_GROUP_LIMIT = '1000'
+/** Details only. Independent of `group_limit`. */
+const PROMPT_CACHE_DETAIL_LIMIT = '200'
 
 class PromptCacheRequestError extends Error {
   readonly code: string
@@ -386,7 +390,8 @@ function promptCacheRequestUrl(
     environment,
     workload,
     details: 'true',
-    limit: '200',
+    group_limit: PROMPT_CACHE_GROUP_LIMIT,
+    limit: PROMPT_CACHE_DETAIL_LIMIT,
   })
   return `${PROMPT_CACHE_ENDPOINT}?${params.toString()}`
 }
@@ -403,6 +408,8 @@ function promptCacheDetailUrl(
     environment,
     workload: group.workload,
     details: 'true',
+    group_limit: PROMPT_CACHE_GROUP_LIMIT,
+    limit: PROMPT_CACHE_DETAIL_LIMIT,
     provider: group.provider,
     model: group.model,
     endpoint: group.endpoint ?? '',

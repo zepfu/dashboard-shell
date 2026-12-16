@@ -442,6 +442,7 @@ test('undefined report loads the published prompt-cache report', async () => {
   )
   expect(urls().some((url) => url.includes('details=true'))).toBe(true)
   expect(urls().some((url) => url.includes('workload=ordinary'))).toBe(true)
+  expect(urls().some((url) => url.includes('group_limit=1000'))).toBe(true)
   expect(urls().some((url) => url.includes('limit=200'))).toBe(true)
 
   const callsBeforeWindow = fetchMock.mock.calls.length
@@ -889,4 +890,120 @@ test('a null alias detail response with two groups is not unique', async () => {
   expect(parsed.searchParams.has('alias')).toBe(false)
   expect(parsed.searchParams.has('account_scope')).toBe(false)
   expect(parsed.searchParams.has('revision')).toBe(false)
+})
+
+test('group and detail fetches send independent group_limit and limit', async () => {
+  expectNoFetch = false
+  const user = userEvent.setup()
+  const group: PromptCacheGroup = {
+    ...fixture.groups[0]!,
+    provider: 'live',
+    model: 'live-model',
+    alias: 'alias-live',
+    endpoint: 'https://example.test/v1',
+    group_ref: 'a'.repeat(32),
+  }
+  fetchMock.mockImplementation(() =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          schema_version: 1,
+          groups: [group],
+          details: [],
+          coverage: { completeness: 'complete', gaps: [] },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+  )
+
+  render(<PromptCachePanel now={NOW} />)
+  await screen.findByRole('article', { name: 'live live-model' })
+  const groupUrl = new URL(
+    String(fetchMock.mock.calls[0]?.[0]),
+    'http://localhost'
+  )
+  expect(groupUrl.searchParams.get('group_limit')).toBe('1000')
+  expect(groupUrl.searchParams.get('limit')).toBe('200')
+  expect(groupUrl.searchParams.has('group_ref')).toBe(false)
+
+  await user.click(
+    screen.getByRole('button', { name: 'Select live live-model' })
+  )
+  await waitFor(() => {
+    expect(
+      fetchMock.mock.calls.some((call) =>
+        String(call[0]).includes('provider=live')
+      )
+    ).toBe(true)
+  })
+  const detailUrl = new URL(
+    fetchMock.mock.calls
+      .map((call) => String(call[0]))
+      .find((url) => url.includes('provider=live')) ?? '',
+    'http://localhost'
+  )
+  expect(detailUrl.searchParams.get('group_limit')).toBe('1000')
+  expect(detailUrl.searchParams.get('limit')).toBe('200')
+  expect(detailUrl.searchParams.get('provider')).toBe('live')
+  expect(detailUrl.searchParams.get('model')).toBe('live-model')
+  expect(detailUrl.searchParams.get('endpoint')).toBe('https://example.test/v1')
+  expect(detailUrl.searchParams.get('workload')).toBe('ordinary')
+  expect(detailUrl.searchParams.get('phase')).toBe('warm')
+  expect(detailUrl.searchParams.get('alias')).toBe('alias-live')
+  expect(detailUrl.searchParams.has('group_ref')).toBe(false)
+})
+
+test('truncated details keep the selected group_ref call id and the limited slice', async () => {
+  const user = userEvent.setup()
+  renderPanel({
+    ...fixture,
+    groups: [
+      { ...fixture.groups[0]!, group_ref: 'g-left' },
+      {
+        ...fixture.groups[0]!,
+        model: 'muse-2b',
+        group_ref: 'g-right',
+      },
+    ],
+    details: [
+      {
+        ...fixture.details[0]!,
+        group_ref: 'g-left',
+        call_id: 'left-call',
+        outcome: 'miss',
+      },
+      {
+        ...fixture.details[0]!,
+        group_ref: 'g-right',
+        call_id: 'right-call',
+        outcome: 'miss',
+        session_id: 'sess-right',
+      },
+    ],
+    summary: {
+      measured: 9,
+      hits: 2,
+      misses: 7,
+      groups_total: 2,
+      groups_returned: 2,
+      details_total: 249,
+      details_returned: 200,
+    },
+    coverage: {
+      completeness: 'truncated',
+      truncation: { groups: false, details: true },
+      gaps: [],
+    },
+  })
+
+  await user.click(screen.getByRole('button', { name: 'Select muse muse-2' }))
+
+  expect(screen.getByRole('article', { name: 'Call left-call' })).toBeTruthy()
+  expect(screen.queryByRole('article', { name: 'Call right-call' })).toBeNull()
+  expect(document.body.textContent).not.toContain('sess-right')
+  const slice = screen.getByTestId('prompt-cache-limited-slice')
+  expect(slice).toHaveTextContent('limited slice')
+  expect(slice).toHaveTextContent('Groups 2/2')
+  expect(document.body.textContent?.toLowerCase()).not.toContain('full miss')
 })
