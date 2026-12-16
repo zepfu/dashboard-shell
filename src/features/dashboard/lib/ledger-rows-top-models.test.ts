@@ -12,7 +12,10 @@ import type {
   UsageReportRow,
 } from '../api/usage-report'
 import { buildCurrentStats } from '../components/comparison-panel.helpers'
-import type { ModelRow } from '../components/master-ledger-aggregation'
+import {
+  aggregateRows,
+  type ModelRow,
+} from '../components/master-ledger-aggregation'
 import { MasterLedgerTable } from '../components/master-ledger-table'
 import { cachePctFromTokens } from './ledger-math'
 import { buildModelRows, buildTopModels, deriveProviders } from './ledger-rows'
@@ -348,6 +351,184 @@ describe('ledger cache reuse uses measured reads only', () => {
       cachePctFromTokens(10, 20)
     )
     expect(row?.repositoryChildren[0]?.cache_toks).toBe(10)
+    expect(row?.cache_measured_input).toBe(20)
+    expect(row?.repositoryChildren[0]?.cache_measured_input).toBe(20)
+  })
+
+  test('measured cache input stays the denominator through leaf rows and rollups', () => {
+    const [row] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          repository: 'repo-a',
+          token_in: 200,
+          token_out: 7,
+          token_cache_measured_input: 100,
+          token_cache_input: 40,
+          token_cache_creation: 8,
+          traces: 2,
+          usd_cost: 1,
+        }),
+        cacheUsageRow({
+          repository: 'repo-b',
+          token_in: 514,
+          token_out: 9,
+          token_cache_measured_input: 375,
+          token_cache_input: 189,
+          token_cache_creation: 0,
+          traces: 3,
+          usd_cost: 2,
+        }),
+      ],
+      []
+    )
+
+    expect(row?.tokens_in).toBe(714)
+    expect(row?.tokens_out).toBe(16)
+    expect(row?.requests).toBe(2)
+    expect(row?.cost_usd).toBe(0)
+    expect(row?.cache_writes).toBe(8)
+    expect(row?.cache_toks).toBe(229)
+    expect(row?.cache_toks).not.toBe(229 + 8)
+    expect(row?.cache_measured_input).toBe(475)
+    expect(row?.cache_pct).toBe(cachePctFromTokens(229, 475))
+    expect(row?.cache_pct).not.toBe(cachePctFromTokens(229, 714))
+
+    const childA = row?.repositoryChildren?.find(
+      (child) => child.model === 'repo-a'
+    )
+    const childB = row?.repositoryChildren?.find(
+      (child) => child.model === 'repo-b'
+    )
+    expect(childA?.tokens_in).toBe(200)
+    expect(childA?.tokens_out).toBe(7)
+    expect(childA?.requests).toBe(2)
+    expect(childA?.cost_usd).toBe(1)
+    expect(childA?.cache_writes).toBe(8)
+    expect(childA?.cache_toks).toBe(40)
+    expect(childA?.cache_measured_input).toBe(100)
+    expect(childA?.cache_pct).toBe(40)
+    expect(childA?.cache_pct).not.toBe(20)
+    expect(childB?.tokens_in).toBe(514)
+    expect(childB?.cache_toks).toBe(189)
+    expect(childB?.cache_measured_input).toBe(375)
+    expect(childB?.cache_writes).toBe(0)
+
+    const repositoryRollup = aggregateRows(row?.repositoryChildren ?? [], {
+      ledgerLevel: 'repository',
+      ledgerId: 'repository:anthropic',
+      ledgerLabel: 'repositories',
+      providerKey: 'anthropic',
+      childCount: 2,
+      exactModelCount: 2,
+      isExpandable: true,
+    })
+    expect(repositoryRollup.tokens_in).toBe(714)
+    expect(repositoryRollup.tokens_out).toBe(16)
+    expect(repositoryRollup.requests).toBe(5)
+    expect(repositoryRollup.cost_usd).toBe(3)
+    expect(repositoryRollup.cache_writes).toBe(8)
+    expect(repositoryRollup.cache_toks).toBe(229)
+    expect(repositoryRollup.cache_measured_input).toBe(475)
+    expect(repositoryRollup.cache_pct).toBe(cachePctFromTokens(229, 475))
+    expect(repositoryRollup.cache_pct).not.toBe(cachePctFromTokens(229, 714))
+
+    const providerRollup = aggregateRows([repositoryRollup], {
+      ledgerLevel: 'provider',
+      ledgerId: 'provider:anthropic',
+      ledgerLabel: 'Anthropic',
+      providerKey: 'anthropic',
+      childCount: 1,
+      exactModelCount: 1,
+      isExpandable: true,
+    })
+    expect(providerRollup.cache_measured_input).toBe(475)
+    expect(providerRollup.cache_toks).toBe(229)
+    expect(providerRollup.tokens_in).toBe(714)
+    expect(providerRollup.cache_pct).toBe(cachePctFromTokens(229, 475))
+    expect(providerRollup.cost_usd).toBe(3)
+    expect(providerRollup.requests).toBe(5)
+    expect(providerRollup.tokens_out).toBe(16)
+
+    const stats = buildCurrentStats(
+      ['anthropic'],
+      row === undefined ? [] : [row],
+      1
+    )
+    const anthropic = stats.find((stat) => stat.provider === 'anthropic')
+    expect(anthropic?.avgCachePct).toBeCloseTo((229 / 475) * 100, 5)
+    expect(anthropic?.avgCachePct).not.toBeCloseTo((229 / 714) * 100, 1)
+    expect(anthropic?.totalTokens).toBe(714 + 16)
+    expect(anthropic?.totalCost).toBe(0)
+  })
+
+  test('a missing measured cache input unpublishes the stored denominator', () => {
+    const [row] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          repository: 'repo-a',
+          token_in: 200,
+          token_out: 4,
+          token_cache_measured_input: 100,
+          token_cache_input: 40,
+          token_cache_creation: 1,
+          usd_cost: 1,
+        }),
+        cacheUsageRow({
+          repository: 'repo-b',
+          token_in: 50,
+          token_out: 6,
+          token_cache_measured_input: null,
+          token_cache_input: 10,
+          token_cache_creation: 2,
+          usd_cost: 3,
+        }),
+      ],
+      []
+    )
+
+    expect(row?.cache_toks).toBeUndefined()
+    expect(row?.cache_pct).toBeUndefined()
+    expect(row?.cache_measured_input).toBeUndefined()
+    expect(row?.tokens_in).toBe(250)
+    expect(row?.tokens_out).toBe(10)
+    expect(row?.cache_writes).toBe(3)
+    expect(row?.requests).toBe(2)
+    expect(row?.cost_usd).toBe(0)
+    expect(
+      row?.repositoryChildren?.find((child) => child.model === 'repo-b')
+        ?.cache_measured_input
+    ).toBeUndefined()
+    expect(
+      row?.repositoryChildren?.find((child) => child.model === 'repo-a')
+        ?.cache_measured_input
+    ).toBe(100)
+  })
+
+  test('an explicit zero measured cache input stays zero on the row', () => {
+    const [row] = buildModelRows(
+      status,
+      [],
+      [
+        cacheUsageRow({
+          token_in: 200,
+          token_cache_measured_input: 0,
+          token_cache_input: 0,
+          token_cache_creation: 0,
+        }),
+      ],
+      []
+    )
+    expect(row?.cache_toks).toBe(0)
+    expect(row?.cache_measured_input).toBe(0)
+    expect(row?.cache_writes).toBe(0)
+    expect(row?.cache_pct).toBeUndefined()
+    expect(row?.tokens_in).toBe(200)
+    expect(row?.repositoryChildren[0]?.cache_measured_input).toBe(0)
+    expect(row?.repositoryChildren[0]?.cache_toks).toBe(0)
   })
 })
 
@@ -361,6 +542,7 @@ test('ledger cache writes render unknown as a dash and a measured zero as zero',
       p95_ms: 0,
       cost_usd: 0,
       tokens_in: 10,
+      cache_measured_input: 10,
       cache_toks: 1,
       cache_writes,
     }

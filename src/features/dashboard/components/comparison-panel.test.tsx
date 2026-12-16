@@ -453,7 +453,13 @@ test('test_comparison_panel_falls_back_to_dash_for_missing_provider_in_prior', (
   const measuredZero = render(
     <ComparisonPanel
       providers={['openai']}
-      modelRows={[makeRow('openai', 1, { tokens_in: 1000, cache_toks: 0 })]}
+      modelRows={[
+        makeRow('openai', 1, {
+          tokens_in: 1000,
+          cache_measured_input: 1000,
+          cache_toks: 0,
+        }),
+      ]}
     />
   )
   expect(measuredZero.getByText('0.0%')).toBeTruthy()
@@ -534,6 +540,7 @@ test('test_buildCurrentStats_weighted_excludes_only_undefined', () => {
       quota_pct: 0,
       cache_pct: 0,
       cache_toks: 0,
+      cache_measured_input: 1000,
     })),
     {
       model: 'model-error',
@@ -548,6 +555,7 @@ test('test_buildCurrentStats_weighted_excludes_only_undefined', () => {
       quota_pct: 0,
       cache_pct: 0,
       cache_toks: 0,
+      cache_measured_input: 1000,
     },
   ]
 
@@ -570,12 +578,14 @@ test('provider cache percent sums tokens instead of averaging percents', () => {
     makeRow('openai', 1, {
       requests: 10,
       tokens_in: 1,
+      cache_measured_input: 1,
       cache_toks: 0,
       cache_pct: 0,
     }),
     makeRow('openai', 1, {
       requests: 10,
       tokens_in: 100,
+      cache_measured_input: 100,
       cache_toks: 100,
       cache_pct: 100,
     }),
@@ -587,14 +597,27 @@ test('provider cache percent sums tokens instead of averaging percents', () => {
 
   const missing = buildCurrentStats(
     ['openai'],
-    [makeRow('openai', 1, { tokens_in: undefined, cache_toks: 5 })],
+    [
+      makeRow('openai', 1, {
+        tokens_in: 200,
+        cache_measured_input: undefined,
+        cache_toks: 40,
+      }),
+    ],
     1
   )[0]
   expect(missing?.avgCachePct).toBeNull()
+  expect(missing?.avgCachePct).not.toBe(20)
 
   const measuredZero = buildCurrentStats(
     ['openai'],
-    [makeRow('openai', 1, { tokens_in: 1, cache_toks: 0 })],
+    [
+      makeRow('openai', 1, {
+        tokens_in: 200,
+        cache_measured_input: 100,
+        cache_toks: 0,
+      }),
+    ],
     1
   )[0]
   expect(measuredZero?.avgCachePct).toBe(0)
@@ -602,12 +625,49 @@ test('provider cache percent sums tokens instead of averaging percents', () => {
   const missingRead = buildCurrentStats(
     ['openai'],
     [
-      makeRow('openai', 1, { tokens_in: 10, cache_toks: 0 }),
-      makeRow('openai', 1, { tokens_in: 10, cache_toks: undefined }),
+      makeRow('openai', 1, {
+        tokens_in: 10,
+        cache_measured_input: 10,
+        cache_toks: 0,
+      }),
+      makeRow('openai', 1, {
+        tokens_in: 10,
+        cache_measured_input: 10,
+        cache_toks: undefined,
+      }),
     ],
     1
   )[0]
   expect(missingRead?.avgCachePct).toBeNull()
+
+  const measuredDenominator = buildCurrentStats(
+    ['openai'],
+    [
+      makeRow('openai', 4, {
+        tokens_in: 200,
+        tokens_out: 7,
+        requests: 2,
+        cache_toks: 40,
+        cache_measured_input: 100,
+        cache_writes: 8,
+      }),
+      makeRow('openai', 6, {
+        tokens_in: 514,
+        tokens_out: 9,
+        requests: 3,
+        cache_toks: 189,
+        cache_measured_input: 375,
+        cache_writes: 0,
+      }),
+    ],
+    2
+  )[0]
+  expect(measuredDenominator?.avgCachePct).toBeCloseTo((229 / 475) * 100, 5)
+  expect(measuredDenominator?.avgCachePct).not.toBeCloseTo((229 / 714) * 100, 1)
+  expect(measuredDenominator?.avgCachePct).not.toBe(40)
+  expect(measuredDenominator?.totalCost).toBe(10)
+  expect(measuredDenominator?.totalTokens).toBe(714 + 16)
+  expect(measuredDenominator?.burn).toBe(5)
 })
 
 // ---------------------------------------------------------------------------
