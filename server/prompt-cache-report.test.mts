@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -15,8 +15,6 @@ const { REPORT_DB_STATEMENT_TIMEOUT_MS } = __envTestHelpers
 const { resetQueryReportDatabaseTestImpl, setQueryReportDatabaseTestImpl } =
   __usageReportTestHelpers
 
-const LIVE_48H_REPORT_PATH =
-  '/tmp/grok-goal-abdf74997de6/implementer/live-48h-a.json'
 const fixturePath = fileURLToPath(
   new URL('./prompt-cache-report.fixture.json', import.meta.url)
 )
@@ -658,45 +656,98 @@ describe('prompt cache report API', () => {
     expect(failed.body).not.toContain('select')
   })
 
-  test.skipIf(!existsSync(LIVE_48H_REPORT_PATH))(
-    'sanitizes the recorded 48h prompt-cache body',
-    async () => {
-      const raw = JSON.parse(await readFile(LIVE_48H_REPORT_PATH, 'utf8'))
-      const sanitized = sanitizePromptCacheReport(raw)
-      expect(sanitized.summary).toMatchObject({
-        attempts: 11444,
-        measured: 11015,
-        hits: 10766,
-        misses: 249,
-        unknown: 63,
-        ineligible: 0,
-        groups_total: 145,
-        groups_returned: 145,
-        details_total: 249,
-        details_returned: 200,
-        conflict_attempts: 0,
-        prefix_change_measured: null,
-        unexplained_prefix_changes: null,
-      })
-      expect(sanitized.groups).toHaveLength(145)
-      expect(sanitized.details).toHaveLength(200)
-      const groupRefs = new Set(
-        sanitized.groups.map((group) => group.group_ref)
-      )
-      expect(groupRefs.size).toBe(145)
-      for (const detail of sanitized.details) {
-        expect(groupRefs.has(detail.group_ref)).toBe(true)
-      }
-      expect(sanitized.coverage.completeness).toBe('truncated')
-      expect(sanitized.coverage.truncation).toEqual({
-        groups: false,
-        details: true,
-      })
-      expect(sanitized.coverage.group_reference).toMatchObject({
-        algorithm: 'md5-postgresql-jsonb-text-v1',
-        join: 'group_ref',
-      })
-      expect(sanitized.coverage.group_reference?.fields).toHaveLength(22)
+  test('keeps linked and unlinked group refs from an in-memory report', () => {
+    const linkedRef = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'
+    const otherGroupRef = '0123456789abcdef0123456789abcdef'
+    const unlinkedRef = 'fedcba9876543210fedcba9876543210'
+    const identityFields = ['provider', 'model', 'route']
+    const summary = {
+      attempts: 6,
+      measured: 4,
+      hits: 3,
+      misses: 1,
+      unknown: 1,
+      ineligible: 1,
+      groups_total: 2,
+      groups_returned: 2,
+      details_total: 3,
+      details_returned: 2,
+      conflict_attempts: 1,
+      prefix_change_measured: 1,
+      unexplained_prefix_changes: 1,
     }
-  )
+    const report = {
+      schema_version: 1,
+      since: '2026-12-15T00:00:00.000Z',
+      until: '2026-12-16T00:00:00.000Z',
+      environment: 'synthetic',
+      groups: [
+        {
+          provider: 'alpha',
+          model: 'model-a',
+          group_ref: linkedRef,
+          measured: 2,
+          hits: 1,
+          misses: 1,
+        },
+        {
+          provider: 'beta',
+          model: 'model-b',
+          group_ref: otherGroupRef,
+          measured: 1,
+          hits: 1,
+          misses: 0,
+        },
+      ],
+      details: [
+        { call_id: 'call-linked', group_ref: linkedRef, outcome: 'hit' },
+        {
+          call_id: 'call-unlinked',
+          group_ref: unlinkedRef,
+          outcome: 'miss',
+        },
+      ],
+      summary,
+      coverage: {
+        completeness: 'truncated',
+        truncation: { groups: false, details: true },
+        group_reference: {
+          algorithm: 'md5-postgresql-jsonb-text-v1',
+          join: 'group_ref',
+          fields: identityFields,
+        },
+      },
+    }
+    const sanitized = sanitizePromptCacheReport(report)
+    expect(sanitized.summary).toEqual(summary)
+    expect(sanitized.coverage.completeness).toBe('truncated')
+    expect(sanitized.coverage.truncation).toEqual({
+      groups: false,
+      details: true,
+    })
+    expect(sanitized.coverage.group_reference).toEqual({
+      algorithm: 'md5-postgresql-jsonb-text-v1',
+      join: 'group_ref',
+      fields: identityFields,
+    })
+    expect(sanitized.groups.map((group) => group.group_ref)).toEqual([
+      linkedRef,
+      otherGroupRef,
+    ])
+    for (const groupRef of [linkedRef, otherGroupRef, unlinkedRef]) {
+      expect(groupRef).toMatch(/^[0-9a-f]{32}$/)
+    }
+    expect(sanitized.details[0]?.group_ref).toBe(sanitized.groups[0]?.group_ref)
+    expect(sanitized.details[1]?.group_ref).toBe(unlinkedRef)
+    expect(
+      sanitized.groups.some(
+        (group) => group.group_ref === sanitized.details[1]?.group_ref
+      )
+    ).toBe(false)
+    const body = JSON.stringify(sanitized)
+    expect(body).not.toContain('/tmp')
+    expect(body).not.toContain('/')
+    expect(body).not.toContain('postgresql://')
+    expect(body).not.toContain('postgres://')
+  })
 })
