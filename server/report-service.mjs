@@ -3527,21 +3527,20 @@ function sessionHistoryResponseCostRowsExpression(alias = 'sh') {
   return `COUNT(${alias}.response_cost_usd)::double precision`
 }
 
-// General token_in is the complete input_tokens aggregate. Measured input is
-// token_cache_measured_input. token_cache_input and token_cache_creation use
-// the measured population. An attempts object never uses parent counters.
-// Only schema_version 1 maps are measured; any other map adds nothing and
-// does not null the group. Excluded attempts add nothing. A measured attempt
-// missing its own input or read makes that row null, and one such row makes
-// the grouped total null. Rows with no measured attempt are left out. A
-// missing attempts key is false. A missing native_state or cached_read state
-// is not proxy_response_cache. With no evidence object, a positive cache read
-// counts only with end_time set and no excluded class; a confirmed miss is 0;
-// any other column zero stays unknown. A schema_version 1 map whose object
-// attempts are all keyless may borrow end_time for a non-excluded primary. A
-// present null or invalid clock key is not keyless. The xAI/Grok partial-read
-// fallback, for at most one attempt with no native read, measures the read
-// and input columns. Writes are native cache_write counts only.
+// General token_in is the complete input_tokens aggregate. Measured cache
+// read and token_cache_measured_input sum hit and miss rows only. Unknown
+// rows, including ambiguous native zeros, add neither number and do not null
+// a sibling hit or miss. A hit or miss missing its own input or read nulls
+// that group's measured totals. A native zero is a miss only when presence is
+// present, state is explicit_zero, and count is 0. A valid started_at is
+// required unless both started_at and completed_at keys are absent. Only that
+// keyless case borrows end_time, and a multi-attempt map borrows only when
+// every object attempt is keyless. Explicit null and invalid clocks do not
+// borrow. Historical positive reads and confirmed misses need end_time. An
+// xAI or Grok partial read, for at most one attempt with no native read, uses
+// the read and input columns. Provider is resolved_provider, then the provider
+// column, and only exact lower-case xai or grok. Writes are native cache_write
+// counts. Only schema_version 1 maps are measured.
 const CACHE_ATTEMPT_EXCLUDED_KINDS = [
   'reservation',
   'unsent',
@@ -3675,13 +3674,16 @@ function sessionHistoryMetadataAttemptExcludedSql(alias) {
   )`
 }
 
-function sessionHistoryCompletedAtValidSql(attemptSql) {
+function sessionHistoryJsonClockValidSql(attemptSql, field) {
+  if (field !== 'started_at' && field !== 'completed_at') {
+    throw new TypeError(`Unsupported cache clock: ${field}`)
+  }
   return `(CASE
-    WHEN jsonb_typeof(${attemptSql}->'completed_at') = 'number'
-     AND (${attemptSql}->>'completed_at')::numeric >= 0
+    WHEN jsonb_typeof(${attemptSql}->'${field}') = 'number'
+     AND (${attemptSql}->>'${field}')::numeric >= 0
     THEN TRUE
-    WHEN jsonb_typeof(${attemptSql}->'completed_at') = 'string'
-     AND btrim(${attemptSql}->>'completed_at') ~ '${CACHE_EVIDENCE_EPOCH_PATTERN}'
+    WHEN jsonb_typeof(${attemptSql}->'${field}') = 'string'
+     AND btrim(${attemptSql}->>'${field}') ~ '${CACHE_EVIDENCE_EPOCH_PATTERN}'
     THEN TRUE
     ELSE FALSE
   END)`
@@ -3691,6 +3693,43 @@ function sessionHistoryFiniteCountSql(countText) {
   return `(${countText} ~ '${CACHE_EVIDENCE_FINITE_NUMERIC_PATTERN}' AND (${countText})::double precision <> 'NaN'::double precision AND abs((${countText})::double precision) <> 'Infinity'::double precision)`
 }
 
+function sessionHistoryNativeReadCountText(attemptSql) {
+  return `${attemptSql}->'cached_read'->>'count'`
+}
+
+function sessionHistoryNativeReadHitSql(attemptSql) {
+  const countText = sessionHistoryNativeReadCountText(attemptSql)
+  const finite = sessionHistoryFiniteCountSql(countText)
+  return `(
+    ${attemptSql}->'cached_read'->>'presence' = 'present'
+    AND ${finite}
+    AND (${countText})::double precision > 0::double precision
+  )`
+}
+
+function sessionHistoryNativeReadMissSql(attemptSql) {
+  const countText = sessionHistoryNativeReadCountText(attemptSql)
+  const finite = sessionHistoryFiniteCountSql(countText)
+  return `(
+    ${attemptSql}->'cached_read'->>'presence' = 'present'
+    AND ${attemptSql}->'cached_read'->>'state' = 'explicit_zero'
+    AND ${finite}
+    AND (${countText})::double precision = 0::double precision
+  )`
+}
+
+function sessionHistoryNativeTokenSourceSql(attemptSql) {
+  const countText = sessionHistoryNativeReadCountText(attemptSql)
+  const finite = sessionHistoryFiniteCountSql(countText)
+  return `(
+    (
+      ${attemptSql}->'cached_read'->>'presence' = 'present'
+      AND ${finite}
+    )
+    OR (${attemptSql}->'cached_read'->>'state' = 'explicit_zero') IS TRUE
+  )`
+}
+
 function sessionHistoryAttemptNativeMeasureSql(attemptSql, field) {
   const evidenceField = sessionHistoryMeasuredEvidenceField(field)
   const countText = `${attemptSql}->'${evidenceField}'->>'count'`
@@ -3698,8 +3737,8 @@ function sessionHistoryAttemptNativeMeasureSql(attemptSql, field) {
   const present = `${attemptSql}->'${evidenceField}'->>'presence' = 'present' AND ${finite}`
   if (evidenceField === 'cached_read') {
     return `(CASE
-      WHEN ${present} THEN (${countText})::double precision
-      WHEN ${attemptSql}->'cached_read'->>'state' = 'explicit_zero' AND ${finite} AND (${countText})::double precision = 0::double precision THEN 0::double precision
+      WHEN ${sessionHistoryNativeReadHitSql(attemptSql)} THEN (${countText})::double precision
+      WHEN ${sessionHistoryNativeReadMissSql(attemptSql)} THEN 0::double precision
       ELSE NULL
     END)`
   }
@@ -3726,18 +3765,49 @@ function sessionHistoryAttemptMapAllKeylessSql(alias) {
   ), FALSE)`
 }
 
+function sessionHistoryAttemptMapBlocksClockBorrowSql(alias) {
+  return `(
+    ${sessionHistoryObjectAttemptCountSql(alias)} > 1
+    AND NOT (${sessionHistoryAttemptMapAllKeylessSql(alias)})
+  )`
+}
+
+function sessionHistoryAttemptClockEligibleSql(attemptSql, alias) {
+  const dispatchValid = sessionHistoryJsonClockValidSql(
+    attemptSql,
+    'started_at'
+  )
+  const completedValid = sessionHistoryJsonClockValidSql(
+    attemptSql,
+    'completed_at'
+  )
+  const borrow = `(
+    ${alias}.end_time IS NOT NULL
+    AND NOT ${sessionHistoryAttemptMapBlocksClockBorrowSql(alias)}
+  )`
+  return `(
+    (
+      (${dispatchValid}) IS TRUE
+      AND (
+        (${completedValid}) IS TRUE
+        OR (
+          NOT jsonb_exists(${attemptSql}, 'completed_at')
+          AND ${borrow}
+        )
+      )
+    )
+    OR (
+      ${sessionHistoryAttemptClockKeylessSql(attemptSql)}
+      AND ${borrow}
+    )
+  )`
+}
+
 function sessionHistoryAttemptMapMeasuredSql(alias) {
   return `(
     NOT ${sessionHistoryMeasuredRowExcludedSql(alias)}
     AND NOT ${sessionHistoryAttemptExcludedSql('attempt.value', alias, `${alias}.metadata`)}
-    AND (
-      ${sessionHistoryCompletedAtValidSql('attempt.value')}
-      OR (
-        ${sessionHistoryAttemptMapAllKeylessSql(alias)}
-        AND ${sessionHistoryAttemptClockKeylessSql('attempt.value')}
-        AND ${alias}.end_time IS NOT NULL
-      )
-    )
+    AND ${sessionHistoryAttemptClockEligibleSql('attempt.value', alias)}
   )`
 }
 
@@ -3775,10 +3845,7 @@ function sessionHistorySingletonMeasuredSql(alias) {
     AND NOT ${sessionHistoryAttemptsObjectSql(alias)}
     AND NOT ${sessionHistoryMeasuredRowExcludedSql(alias)}
     AND NOT ${sessionHistoryAttemptExcludedSql(evidence, alias, `${alias}.metadata`)}
-    AND (
-      (${sessionHistoryAttemptClockKeylessSql(evidence)} AND ${alias}.end_time IS NOT NULL)
-      OR ${sessionHistoryCompletedAtValidSql(evidence)}
-    )
+    AND ${sessionHistoryAttemptClockEligibleSql(evidence, alias)}
   )`
 }
 
@@ -3803,6 +3870,7 @@ function sessionHistoryHistoricalConfirmedMissSql(alias) {
   const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
   return `(
     ${evidence} IS NULL
+    AND ${alias}.end_time IS NOT NULL
     AND ${alias}.provider_cache_status = 'miss'
     AND ${alias}.provider_cache_miss IS TRUE
     AND NULLIF(BTRIM(${alias}.provider_cache_miss_reason), '') IS NOT NULL
@@ -3861,12 +3929,8 @@ function sessionHistorySoleCacheSubjectSql(alias) {
   END)`
 }
 
-function sessionHistoryXaiOrGrokProviderSql(alias) {
-  return `(
-    lower(COALESCE(${alias}.provider, '')) IN ('xai', 'x.ai', 'grok')
-    OR lower(COALESCE(${alias}.provider, '')) LIKE 'xai/%'
-    OR lower(COALESCE(${alias}.provider, '')) LIKE 'grok/%'
-  )`
+function sessionHistoryXaiOrGrokProviderSql(alias, evidenceSql) {
+  return `(lower(COALESCE(NULLIF(${evidenceSql}->>'resolved_provider', ''), NULLIF(${alias}.provider, ''), '')) IN ('xai', 'grok'))`
 }
 
 function sessionHistoryXaiPartialCacheShapeSql(alias) {
@@ -3905,16 +3969,114 @@ function sessionHistoryNativeCachedCountAbsentSql(subjectSql) {
 }
 
 function sessionHistoryXaiColumnFallbackSql(alias) {
+  const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
   const subject = sessionHistorySoleCacheSubjectSql(alias)
   return `(
-    ${sessionHistoryCacheEvidenceObjectSql(alias)} IS NOT NULL
-    AND ${sessionHistoryXaiOrGrokProviderSql(alias)}
+    ${evidence} IS NOT NULL
+    AND (
+      NOT ${sessionHistoryAttemptsObjectSql(alias)}
+      OR (${sessionHistoryCacheEvidenceSchemaVersionOneSql(evidence)}) IS TRUE
+    )
+    AND ${sessionHistoryXaiOrGrokProviderSql(alias, subject)}
     AND ${sessionHistoryAtMostOneAttemptSql(alias)}
     AND ${sessionHistoryXaiPartialCacheShapeSql(alias)}
     AND ${subject} IS NOT NULL
     AND ${sessionHistoryNativeCachedCountAbsentSql(subject)}
     AND ${sessionHistoryCachedReadTextAbsentSql(subject, 'state')}
     AND ${sessionHistoryCachedReadTextAbsentSql(subject, 'presence')}
+    AND ${sessionHistoryAttemptClockEligibleSql(subject, alias)}
+  )`
+}
+
+function sessionHistoryNativeAttemptHitMissSql(attemptSql, alias) {
+  return `(
+    NOT ${sessionHistoryMeasuredRowExcludedSql(alias)}
+    AND NOT ${sessionHistoryAttemptExcludedSql(attemptSql, alias, `${alias}.metadata`)}
+    AND ${sessionHistoryAttemptClockEligibleSql(attemptSql, alias)}
+    AND (
+      ${sessionHistoryNativeReadHitSql(attemptSql)}
+      OR ${sessionHistoryNativeReadMissSql(attemptSql)}
+    )
+  )`
+}
+
+function sessionHistoryAttemptMapTokenFromSql(alias) {
+  const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
+  return `jsonb_path_query(${sessionHistoryAttemptMapObjectSql(alias)}, '$.*') AS attempt(value)
+    WHERE jsonb_typeof(${evidence}->'attempts') = 'object'
+      AND jsonb_typeof(attempt.value) = 'object'
+      AND (${sessionHistoryCacheEvidenceSchemaVersionOneSql(evidence)}) IS TRUE`
+}
+
+function sessionHistoryAttemptMapNativeFlagSql(alias, incomplete) {
+  const hit = sessionHistoryNativeAttemptHitMissSql('attempt.value', alias)
+  const input = sessionHistoryAttemptNativeMeasureSql('attempt.value', 'input')
+  const read = sessionHistoryAttemptNativeMeasureSql(
+    'attempt.value',
+    'cached_read'
+  )
+  const predicate = incomplete
+    ? `${hit} AND (${input} IS NULL OR ${read} IS NULL)`
+    : hit
+  return `COALESCE((
+    SELECT COUNT(*) FILTER (WHERE ${predicate}) > 0
+    FROM ${sessionHistoryAttemptMapTokenFromSql(alias)}
+  ), FALSE)`
+}
+
+function sessionHistoryAttemptMapNativeSumSql(alias, field) {
+  const hit = sessionHistoryNativeAttemptHitMissSql('attempt.value', alias)
+  const value = sessionHistoryAttemptNativeMeasureSql('attempt.value', field)
+  return `(
+    SELECT SUM(${value}) FILTER (WHERE ${hit})
+    FROM ${sessionHistoryAttemptMapTokenFromSql(alias)}
+  )`
+}
+
+function sessionHistorySingletonNativeHitMissSql(alias) {
+  const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
+  return `(
+    ${evidence} IS NOT NULL
+    AND NOT ${sessionHistoryAttemptsObjectSql(alias)}
+    AND ${sessionHistoryNativeAttemptHitMissSql(evidence, alias)}
+  )`
+}
+
+function sessionHistoryHistoricalHitMissSql(alias) {
+  return `(
+    ${sessionHistoryHistoricalPositiveSql(alias)}
+    OR (
+      ${sessionHistoryHistoricalConfirmedMissSql(alias)}
+      AND NOT ${sessionHistoryHistoricalExcludedSql(alias)}
+    )
+  )`
+}
+
+function sessionHistoryMeasuredTokenIncompleteSql(alias) {
+  const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
+  const column = sessionHistoryXaiColumnFallbackSql(alias)
+  const singleton = sessionHistorySingletonNativeHitMissSql(alias)
+  const historical = sessionHistoryHistoricalHitMissSql(alias)
+  return `(
+    NOT ${sessionHistoryRowTimingOnlySideChannelSql(alias)}
+    AND (
+      (
+        ${column}
+        AND (
+          ${alias}.input_tokens IS NULL
+          OR ${alias}.cache_read_input_tokens IS NULL
+        )
+      )
+      OR ${sessionHistoryAttemptMapNativeFlagSql(alias, true)}
+      OR (
+        ${singleton}
+        AND (
+          ${sessionHistoryAttemptNativeMeasureSql(evidence, 'input')} IS NULL
+          OR ${sessionHistoryAttemptNativeMeasureSql(evidence, 'cached_read')} IS NULL
+        )
+      )
+      OR (${historical} AND ${alias}.input_tokens IS NULL)
+    )
   )`
 }
 
@@ -3922,9 +4084,10 @@ function sessionHistoryMeasuredPopulationSql(alias) {
   return `(
     NOT ${sessionHistoryRowTimingOnlySideChannelSql(alias)}
     AND (
-      (${sessionHistoryAttemptMapSql(alias)} AND ${sessionHistoryAttemptMapHasMeasuredSql(alias)})
-      OR ${sessionHistorySingletonMeasuredSql(alias)}
-      OR ${sessionHistoryHistoricalMeasuredSql(alias)}
+      ${sessionHistoryXaiColumnFallbackSql(alias)}
+      OR ${sessionHistoryAttemptMapNativeFlagSql(alias, false)}
+      OR ${sessionHistorySingletonNativeHitMissSql(alias)}
+      OR ${sessionHistoryHistoricalHitMissSql(alias)}
     )
   )`
 }
@@ -3937,24 +4100,35 @@ function sessionHistoryMeasuredFieldValueSql(alias, field) {
     evidenceField
   )
   const singletonValue = `(CASE WHEN ${sessionHistorySingletonMeasuredSql(alias)} THEN ${sessionHistoryAttemptNativeMeasureSql(evidence, evidenceField)} ELSE NULL END)`
-  if (evidenceField === 'input') {
+  if (evidenceField === 'input' || evidenceField === 'cached_read') {
+    const columnValue =
+      evidenceField === 'input'
+        ? `(${alias}.input_tokens)::double precision`
+        : `(${alias}.cache_read_input_tokens)::double precision`
+    const mapValue = sessionHistoryAttemptMapNativeSumSql(alias, evidenceField)
+    const nativeValue = sessionHistoryAttemptNativeMeasureSql(
+      evidence,
+      evidenceField
+    )
+    const historicalMiss = `(
+      ${sessionHistoryHistoricalConfirmedMissSql(alias)}
+      AND NOT ${sessionHistoryHistoricalExcludedSql(alias)}
+    )`
+    const historicalValue =
+      evidenceField === 'input'
+        ? `(${alias}.input_tokens)::double precision`
+        : `(CASE
+            WHEN ${sessionHistoryHistoricalPositiveSql(alias)} THEN (${alias}.cache_read_input_tokens)::double precision
+            WHEN ${historicalMiss} THEN 0::double precision
+            ELSE NULL
+          END)`
     return `(CASE
       WHEN ${sessionHistoryRowTimingOnlySideChannelSql(alias)} THEN NULL
-      WHEN ${sessionHistoryXaiColumnFallbackSql(alias)} THEN (${alias}.input_tokens)::double precision
-      WHEN ${sessionHistoryAttemptsObjectSql(alias)} THEN ${attemptMapValue}
-      WHEN ${evidence} IS NOT NULL THEN ${singletonValue}
-      WHEN ${sessionHistoryHistoricalMeasuredSql(alias)} THEN (${alias}.input_tokens)::double precision
-      ELSE NULL
-    END)`
-  }
-  if (evidenceField === 'cached_read') {
-    return `(CASE
-      WHEN ${sessionHistoryRowTimingOnlySideChannelSql(alias)} THEN NULL
-      WHEN ${sessionHistoryXaiColumnFallbackSql(alias)} THEN (${alias}.cache_read_input_tokens)::double precision
-      WHEN ${sessionHistoryAttemptsObjectSql(alias)} THEN ${attemptMapValue}
-      WHEN ${evidence} IS NOT NULL THEN ${singletonValue}
-      WHEN ${sessionHistoryHistoricalPositiveSql(alias)} THEN (${alias}.cache_read_input_tokens)::double precision
-      WHEN ${sessionHistoryHistoricalConfirmedMissSql(alias)} AND NOT ${sessionHistoryHistoricalExcludedSql(alias)} THEN 0::double precision
+      WHEN ${sessionHistoryMeasuredTokenIncompleteSql(alias)} THEN NULL
+      WHEN ${sessionHistoryXaiColumnFallbackSql(alias)} THEN ${columnValue}
+      WHEN ${sessionHistoryAttemptMapNativeFlagSql(alias, false)} THEN ${mapValue}
+      WHEN ${sessionHistorySingletonNativeHitMissSql(alias)} THEN ${nativeValue}
+      WHEN ${sessionHistoryHistoricalHitMissSql(alias)} THEN ${historicalValue}
       ELSE NULL
     END)`
   }
