@@ -9,6 +9,7 @@ import type {
   UsageReportProviderStatusUsageRow,
   UsageReportRow,
 } from '../api/usage-report'
+import { buildCurrentStats } from '../components/comparison-panel.helpers'
 import { cachePctFromTokens } from './ledger-math'
 import { buildModelRows, buildTopModels, deriveProviders } from './ledger-rows'
 
@@ -192,7 +193,18 @@ describe('ledger cache reuse uses measured reads only', () => {
     )
     expect(row?.cache_pct).toBeUndefined()
     expect(row?.cache_pct).not.toBe(cachePctFromTokens(20, 100))
+    expect(row?.cache_toks).toBeUndefined()
     expect(row?.repositoryChildren[0]?.cache_pct).toBeUndefined()
+    expect(row?.repositoryChildren[0]?.cache_toks).toBeUndefined()
+    expect(row?.tokens_in).toBe(100)
+    const stats = buildCurrentStats(
+      ['anthropic'],
+      row === undefined ? [] : [row],
+      1
+    )
+    expect(
+      stats.find((stat) => stat.provider === 'anthropic')?.avgCachePct
+    ).toBe(null)
   })
 })
 

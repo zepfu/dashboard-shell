@@ -145,7 +145,9 @@ export function buildModelRows(
   //
   // Cache percent is read tokens / input tokens. cache_creation is kept
   // separate and is not part of the read ratio. A missing read or input on
-  // any contributing row leaves that coverage unknown.
+  // any contributing row leaves both cache_toks and cache_pct unpublished.
+  // An explicit 0 read over complete positive input stays 0. Missing input
+  // is not coerced to 0.
   // 26-Bundle (operator F#12): extend per-key accumulator with cache_miss and
   // reasoning fields so they can be surfaced in the new ledger columns.
   const tokensByKey = new Map<
@@ -284,6 +286,7 @@ export function buildModelRows(
         : cacheMissPctFromUsd(cacheMissUsd, cost)
     const agentQuality = agentQualityFromFlatRow(r)
     const latencySummary = latencySummaryFromReportRow(r)
+    const coveredRead = read !== undefined && inputCovered ? read : undefined
 
     if (existing === undefined) {
       repoMap.set(repo, {
@@ -298,14 +301,14 @@ export function buildModelRows(
         error_pct: undefined,
         cost_usd: cost ?? null,
         cache_pct:
-          read !== undefined && inputCovered
-            ? cachePctFromTokens(read, r.token_in)
+          coveredRead !== undefined
+            ? cachePctFromTokens(coveredRead, r.token_in)
             : undefined,
         cache_miss_pct: cacheMissPct,
         cache_miss_usd_cost: cacheMissUsd > 0 ? cacheMissUsd : undefined,
         reasoning_reported: r.token_reasoning_reported ?? 0,
         reasoning_estimated: r.token_reasoning_estimated ?? 0,
-        cache_toks: read,
+        cache_toks: coveredRead,
         tool: r.tool_calls ?? undefined,
         git_commits: r.git_commit ?? undefined,
         git_pushes: r.git_push ?? undefined,
@@ -345,10 +348,13 @@ export function buildModelRows(
         (existing.reasoning_reported ?? 0) + (r.token_reasoning_reported ?? 0)
       existing.reasoning_estimated =
         (existing.reasoning_estimated ?? 0) + (r.token_reasoning_estimated ?? 0)
-      const coveredReads = addCoveredRead(
-        existing.cache_toks === undefined ? null : existing.cache_toks,
-        r.token_cache_input
-      )
+      const mergedInputCovered = inputCovered && priorInputCovered
+      const coveredReads = mergedInputCovered
+        ? addCoveredRead(
+            existing.cache_toks === undefined ? null : existing.cache_toks,
+            r.token_cache_input
+          )
+        : null
       existing.cache_toks = coveredReads === null ? undefined : coveredReads
       existing.tool = (existing.tool ?? 0) + (r.tool_calls ?? 0)
       existing.git_commits = (existing.git_commits ?? 0) + (r.git_commit ?? 0)
@@ -364,9 +370,8 @@ export function buildModelRows(
       ]
       existing.sparkBuckets =
         sparkBucketsByRepositoryKey.get(repoSparkKey) ?? existing.sparkBuckets
-      const mergedInputCovered = inputCovered && priorInputCovered
       existing.cache_pct =
-        existing.cache_toks !== undefined && mergedInputCovered
+        existing.cache_toks !== undefined
           ? cachePctFromTokens(existing.cache_toks, existing.tokens_in)
           : undefined
       existing.cache_miss_pct =
@@ -452,11 +457,13 @@ export function buildModelRows(
     const tokens_out = tokenAgg?.token_out
 
     const reads =
-      tokenAgg !== undefined && tokenAgg.cache_input !== null
+      tokenAgg !== undefined &&
+      tokenAgg.cache_input !== null &&
+      tokenAgg.input_covered
         ? tokenAgg.cache_input
         : undefined
     const cache_pct =
-      reads !== undefined && tokenAgg?.input_covered === true
+      reads !== undefined && tokenAgg !== undefined
         ? cachePctFromTokens(reads, tokenAgg.token_in)
         : undefined
     const cache_miss_usd_cost =
