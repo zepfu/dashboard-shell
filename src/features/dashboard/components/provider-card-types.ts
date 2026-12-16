@@ -12,16 +12,29 @@ export interface ProviderCardConfig {
   quotaOnly?: boolean
 }
 
+/** Whether a token total includes every contributing measurement. */
+export type TokenCoverage = 'complete' | 'partial' | 'missing'
+
+/** Coverage for the four provider token totals. Partial is never inferred. */
+export interface ProviderTokenCoverage {
+  tokens_in: TokenCoverage
+  tokens_out: TokenCoverage
+  cache_input: TokenCoverage
+  cache_creation: TokenCoverage
+}
+
 /** Core metrics for a single provider. */
 export interface ProviderMetrics {
-  tokens_in: number
-  tokens_out: number
+  tokens_in: number | null
+  tokens_out: number | null
   cost_usd: number | null
   requests: number
   errors: number
   p95_ms: number | null
-  cache_input: number
-  cache_creation: number
+  cache_input: number | null
+  cache_creation: number | null
+  /** Distinguishes a complete total, a partial sum, and a missing total. */
+  token_coverage: ProviderTokenCoverage
   /** Dollar cost of cache misses (from cache_miss_usd_cost API field). */
   cache_miss_usd: number
   reasoning_reported: number

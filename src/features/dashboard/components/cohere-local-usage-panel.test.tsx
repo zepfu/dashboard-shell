@@ -80,6 +80,12 @@ const emptyMetrics: ProviderMetrics = {
   p95_ms: null,
   cache_input: 0,
   cache_creation: 0,
+  token_coverage: {
+    tokens_in: 'complete',
+    tokens_out: 'complete',
+    cache_input: 'complete',
+    cache_creation: 'complete',
+  },
   cache_miss_usd: 0,
   reasoning_reported: 0,
   reasoning_estimated: 0,

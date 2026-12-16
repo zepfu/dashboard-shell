@@ -22,6 +22,7 @@ import type {
   ProviderMetrics,
   QuotaBarGroup,
   QuotaLane,
+  TokenCoverage,
   TopModelRow,
 } from './provider-card-types'
 
@@ -71,6 +72,32 @@ interface PcMiniRowProps {
   /** String or JSX value (e.g. with est-mark asterisk). */
   value: ReactNode
   valueMod?: 'cost' | 'muted' | undefined
+}
+
+/**
+ * Missing totals are an em dash. A complete 0 stays 0. A partial sum is marked
+ * so it is not read as a complete measured zero. Null is never formatted.
+ */
+function formatTokenTotal(
+  value: number | null,
+  coverage: TokenCoverage | undefined
+): ReactNode {
+  const state =
+    coverage ??
+    (value === null || !Number.isFinite(value) ? 'missing' : 'complete')
+  if (state === 'missing' || value === null || !Number.isFinite(value)) {
+    return '—'
+  }
+  const formatted = fmtCompact(value)
+  if (state === 'partial') {
+    return (
+      <>
+        {formatted}
+        <span className='token-total-partial'> partial</span>
+      </>
+    )
+  }
+  return formatted
 }
 
 /** Mini table row: label left, value right. */
@@ -624,17 +651,38 @@ export function ProviderCardMetricsBody({
 
       <PcSubTitle title='TOKENS' />
       <div className='pc-mini-table'>
-        <PcMiniRow label='in' value={fmtCompact(data.tokens_in)} />
-        <PcMiniRow label='out' value={fmtCompact(data.tokens_out)} />
+        <PcMiniRow
+          label='in'
+          value={formatTokenTotal(
+            data.tokens_in,
+            data.token_coverage?.tokens_in
+          )}
+        />
+        <PcMiniRow
+          label='out'
+          value={formatTokenTotal(
+            data.tokens_out,
+            data.token_coverage?.tokens_out
+          )}
+        />
         <PcMiniRow
           label='cost'
           value={formatUsd(data.cost_usd ?? null)}
           valueMod='cost'
         />
-        <PcMiniRow label='cache in' value={fmtCompact(data.cache_input)} />
+        <PcMiniRow
+          label='cache in'
+          value={formatTokenTotal(
+            data.cache_input,
+            data.token_coverage?.cache_input
+          )}
+        />
         <PcMiniRow
           label='cache creation'
-          value={fmtCompact(data.cache_creation)}
+          value={formatTokenTotal(
+            data.cache_creation,
+            data.token_coverage?.cache_creation
+          )}
         />
         <PcMiniRow
           label='cache miss $'

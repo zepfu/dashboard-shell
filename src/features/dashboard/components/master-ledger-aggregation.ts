@@ -65,6 +65,11 @@ export interface ModelRow {
   reasoning_reported?: number
   reasoning_estimated?: number
   cache_toks?: number
+  /**
+   * Measured cache writes. Null means missing coverage. 0 is a measured zero.
+   * Not included in cache_toks or cache_pct.
+   */
+  cache_writes?: number | null
   tool?: number
   git_commits?: number
   git_pushes?: number
@@ -200,6 +205,25 @@ function coveredCacheReads(
   return { reads, input }
 }
 
+/**
+ * One missing write makes the rollup unknown. Unpublished rows stay unpublished.
+ * An explicit 0 stays 0 and is not added into cache reads.
+ */
+function coveredCacheWrites(
+  rows: readonly ModelRow[]
+): number | null | undefined {
+  if (!rows.some((row) => row.cache_writes !== undefined)) return undefined
+  let total = 0
+  for (const row of rows) {
+    const value = row.cache_writes
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      return null
+    }
+    total += value
+  }
+  return total
+}
+
 function sumMeasured(
   rows: readonly ModelRow[],
   pick: (row: ModelRow) => number | undefined
@@ -236,6 +260,7 @@ export function aggregateRows(
     return sum + row.cost_usd
   }, 0)
   const coveredCache = coveredCacheReads(rows)
+  const cacheWrites = coveredCacheWrites(rows)
   const errorRows = rows.filter((row) => row.error_pct !== undefined)
   const errorRequestTotal = errorRows.reduce(
     (sum, row) => sum + row.requests,
@@ -319,6 +344,7 @@ export function aggregateRows(
     reasoning_reported: optionalSum((row) => row.reasoning_reported, true),
     reasoning_estimated: optionalSum((row) => row.reasoning_estimated, true),
     cache_toks: coveredCache?.reads,
+    ...(cacheWrites !== undefined ? { cache_writes: cacheWrites } : {}),
     tool: optionalSum((row) => row.tool),
     git_commits: optionalSum((row) => row.git_commits),
     git_pushes: optionalSum((row) => row.git_pushes),

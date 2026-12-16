@@ -52,12 +52,18 @@ const baseVolumeColumns = [
   }),
 ]
 
-// Col 6: Cache toks — NEW (token_cache_input + token_cache_creation)
-// Sortable numeric descending (same behaviour as Toks In/Out).
+// Cache reads stay in Cache toks. Writes are a separate total in the same
+// cache area and are not added into the read column.
 const cacheToksColumn = [
   helper.accessor('cache_toks', {
     id: 'cache_toks',
     header: 'Cache toks',
+    cell: (info) =>
+      fmtOrDash(info.getValue() as number | null | undefined, numFmt),
+  }),
+  helper.accessor('cache_writes', {
+    id: 'cache_writes',
+    header: 'Cache writes',
     cell: (info) =>
       fmtOrDash(info.getValue() as number | null | undefined, numFmt),
   }),
@@ -197,7 +203,7 @@ const sparklineColumn = [
 
 // Wave 30 column order, revised after removing $/1k + dead Queue/Resets/INVAL:
 //   baseVolumeColumns (1–5: Model, Provider, Requests, Toks In, Toks Out)
-//   → cacheToksColumn (6: Cache toks)
+//   → cacheToksColumn (6–7: Cache toks, Cache writes)
 //   → cacheMissDollarAndReasoningColumns (7–8: Cache Miss $, Reasoning)
 //   → latencyCostColumns (9–12: p50ms (max), p95ms (max), Err%, Cost)
 //   → cacheMissPctColumn (13: Cache Miss %)
