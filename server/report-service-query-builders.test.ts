@@ -419,9 +419,50 @@ describe('D1-497 recorded response cost availability', () => {
       )
       expect(attemptMapRead).toContain("->'attempts'")
       expect(attemptMapRead).not.toContain('end_time')
+      const attemptMapSelect = cacheRead.slice(
+        cacheRead.lastIndexOf(
+          'SELECT CASE',
+          cacheRead.indexOf('jsonb_path_query(')
+        ),
+        cacheRead.indexOf('jsonb_path_query(')
+      )
+      expect(attemptMapSelect).toContain(
+        "NULLIF(attempt.value->>'dispatch_kind', ''), NULLIF(sh.metadata->>'dispatch_kind', '')"
+      )
+      expect(attemptMapSelect).toContain(
+        "NULLIF(attempt.value->>'terminal_outcome', ''), NULLIF(sh.metadata->>'terminal_outcome', '')"
+      )
+      expect(attemptMapSelect).toContain("'incomplete'")
+      expect(attemptMapSelect).toContain("'failed'")
+      expect(attemptMapSelect).toContain("'cancelled'")
+      expect(attemptMapSelect).toContain("'error'")
+      expect(attemptMapSelect).toContain('sh.empty_completion_failure IS TRUE')
+      expect(attemptMapSelect).toContain(
+        "lower(COALESCE(sh.call_type, '')) ~ '^(a|async_)?(embedding|image|rerank|moderation|transcription|speech|ocr|search|wait_accounting)(_|$)'"
+      )
+      expect(attemptMapSelect).not.toContain('end_time')
+      const attemptsObjectGuard =
+        "WHEN ( (CASE WHEN jsonb_typeof(sh.metadata->'pc16_cache_evidence_v1') = 'object' THEN sh.metadata->'pc16_cache_evidence_v1' ELSE NULL END) IS NOT NULL AND jsonb_typeof((CASE WHEN jsonb_typeof(sh.metadata->'pc16_cache_evidence_v1') = 'object' THEN sh.metadata->'pc16_cache_evidence_v1' ELSE NULL END)->'attempts') = 'object' ) THEN (CASE WHEN"
+      const attemptsBranch = cacheRead.indexOf(attemptsObjectGuard)
+      const singletonCompletion = cacheRead.indexOf('jsonb_exists(')
+      expect(attemptsBranch).toBeGreaterThan(-1)
+      expect(singletonCompletion).toBeGreaterThan(attemptsBranch)
+      expect(
+        cacheRead.indexOf('schema_version', attemptsBranch)
+      ).toBeGreaterThan(attemptsBranch)
+      expect(cacheRead.indexOf('schema_version', attemptsBranch)).toBeLessThan(
+        singletonCompletion
+      )
+      expect(cacheRead.indexOf('ELSE NULL END', attemptsBranch)).toBeLessThan(
+        singletonCompletion
+      )
+      expect(cacheRead).toContain(
+        "AND NOT ( (CASE WHEN jsonb_typeof(sh.metadata->'pc16_cache_evidence_v1') = 'object' THEN sh.metadata->'pc16_cache_evidence_v1' ELSE NULL END) IS NOT NULL AND jsonb_typeof((CASE WHEN jsonb_typeof(sh.metadata->'pc16_cache_evidence_v1') = 'object' THEN sh.metadata->'pc16_cache_evidence_v1' ELSE NULL END)->'attempts') = 'object' )"
+      )
       expect(cacheWrite).not.toContain('cache_creation_input_tokens')
       expect(cacheWrite).not.toContain('cache_read_input_tokens')
       const tokenIn = measuredCacheTotalClause(sql, 'token_in')
+      expect(tokenIn.indexOf(attemptsObjectGuard)).toBeGreaterThan(-1)
       expect(tokenIn).toContain("->'input'->>'presence' = 'present'")
       expect(tokenIn).toContain("->'attempts'")
       expect(tokenIn).toContain('schema_version')
@@ -448,6 +489,11 @@ describe('D1-497 recorded response cost availability', () => {
       'IS NULL AND sh.cache_read_input_tokens > 0 THEN (sh.cache_read_input_tokens)::double precision'
     )
     expect(usage).toContain('sh.metadata,')
+    expect(usage.split('sh.provider_cache_status,').length - 1).toBe(1)
+    expect(
+      usage.split('sh.provider_cache_status, sh.call_type, sh.metadata')
+        .length - 1
+    ).toBe(1)
   })
 
   test('session diagnostics rejects an instant from and accepts a date', async () => {

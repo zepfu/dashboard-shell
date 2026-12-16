@@ -3528,14 +3528,25 @@ function sessionHistoryResponseCostRowsExpression(alias = 'sh') {
 }
 
 // Summary and usage token_in, token_cache_input, and token_cache_creation use
-// the measured population. A schema_version 1 attempt map sums each
-// object-valued attempt and ignores parent counters. Excluded attempts add
-// nothing. A measured attempt missing its own input or read makes that row
-// null, and one such row makes the grouped total null. Rows with no measured
-// attempt are left out. With no evidence object, a positive cache read or a
-// confirmed miss is measured; any other column zero stays unknown.
-// Attempt-map entries never borrow end_time. Writes are native cache_write
-// counts only and are not added to reads or token_in.
+// the measured population. An attempts object never uses parent or column
+// counters. Only schema_version 1 maps are measured; any other map adds
+// nothing and does not null the group. Excluded attempts add nothing. A
+// measured attempt missing its own input or read makes that row null, and one
+// such row makes the grouped total null. Rows with no measured attempt are
+// left out. With no evidence object, a positive cache read or a confirmed
+// miss is measured; any other column zero stays unknown. Attempt-map entries
+// never borrow end_time. Writes are native cache_write counts only and are
+// not added to reads or token_in.
+const CACHE_ATTEMPT_EXCLUDED_KINDS = [
+  'reservation',
+  'unsent',
+  'retry',
+  'fallback',
+  'incomplete',
+  'failed',
+  'cancelled',
+  'error',
+]
 const CACHE_EVIDENCE_FINITE_NUMERIC_PATTERN =
   '^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$'
 const CACHE_EVIDENCE_EPOCH_PATTERN = '^[0-9]+(\\.[0-9]+)?$'
@@ -3564,12 +3575,30 @@ function sessionHistoryCacheEvidenceSchemaVersionOneSql(evidenceSql) {
   END)`
 }
 
-function sessionHistoryAttemptMapSql(alias) {
+function sessionHistoryAttemptsObjectSql(alias) {
   const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
   return `(
     ${evidence} IS NOT NULL
-    AND ${sessionHistoryCacheEvidenceSchemaVersionOneSql(evidence)}
     AND jsonb_typeof(${evidence}->'attempts') = 'object'
+  )`
+}
+
+function sessionHistoryAttemptMapSql(alias) {
+  const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
+  return `(
+    ${sessionHistoryAttemptsObjectSql(alias)}
+    AND ${sessionHistoryCacheEvidenceSchemaVersionOneSql(evidence)}
+  )`
+}
+
+function sessionHistoryNonGenerationCallTypeSql(alias) {
+  return `lower(COALESCE(${alias}.call_type, '')) ~ '^(a|async_)?(embedding|image|rerank|moderation|transcription|speech|ocr|search|wait_accounting)(_|$)'`
+}
+
+function sessionHistoryMeasuredRowExcludedSql(alias) {
+  return `(
+    ${alias}.empty_completion_failure IS TRUE
+    OR ${sessionHistoryNonGenerationCallTypeSql(alias)}
   )`
 }
 
@@ -3616,9 +3645,12 @@ function sessionHistoryAttemptExcludedSql(attemptSql, alias, metadataSql) {
     'terminal_outcome',
     metadataSql
   )
+  const excludedKinds = CACHE_ATTEMPT_EXCLUDED_KINDS.map(
+    (kind) => `'${kind}'`
+  ).join(', ')
   return `(
-    ${dispatchKind} IN ('reservation', 'unsent', 'retry', 'fallback')
-    OR ${terminalOutcome} IN ('reservation', 'unsent', 'incomplete', 'failed', 'cancelled', 'error')
+    ${dispatchKind} IN (${excludedKinds})
+    OR ${terminalOutcome} IN (${excludedKinds})
     OR ${attemptSql}->'cached_read'->>'state' = 'proxy_response_cache'
     OR ${attemptSql}->>'native_state' = 'proxy_response_cache'
     OR ${sessionHistoryAttemptTimingOnlySideChannelSql(attemptSql, alias)}
@@ -3626,9 +3658,12 @@ function sessionHistoryAttemptExcludedSql(attemptSql, alias, metadataSql) {
 }
 
 function sessionHistoryMetadataAttemptExcludedSql(alias) {
+  const excludedKinds = CACHE_ATTEMPT_EXCLUDED_KINDS.map(
+    (kind) => `'${kind}'`
+  ).join(', ')
   return `(
-    lower(COALESCE(${alias}.metadata->>'dispatch_kind', '')) IN ('reservation', 'unsent', 'retry', 'fallback')
-    OR lower(COALESCE(${alias}.metadata->>'terminal_outcome', '')) IN ('reservation', 'unsent', 'incomplete', 'failed', 'cancelled', 'error')
+    lower(COALESCE(${alias}.metadata->>'dispatch_kind', '')) IN (${excludedKinds})
+    OR lower(COALESCE(${alias}.metadata->>'terminal_outcome', '')) IN (${excludedKinds})
   )`
 }
 
@@ -3665,24 +3700,27 @@ function sessionHistoryAttemptNativeMeasureSql(attemptSql, field) {
 
 function sessionHistoryAttemptMapMeasuredSql(alias) {
   return `(
-    NOT ${sessionHistoryAttemptExcludedSql('attempt.value', alias, null)}
+    NOT ${sessionHistoryMeasuredRowExcludedSql(alias)}
+    AND NOT ${sessionHistoryAttemptExcludedSql('attempt.value', alias, `${alias}.metadata`)}
     AND ${sessionHistoryCompletedAtValidSql('attempt.value')}
   )`
 }
 
 function sessionHistoryAttemptMapFieldValueSql(alias, field) {
+  const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
   const measure = sessionHistoryAttemptNativeMeasureSql('attempt.value', field)
   const measured = sessionHistoryAttemptMapMeasuredSql(alias)
-  return `(
+  const aggregate = `(
     SELECT CASE
       WHEN COUNT(*) FILTER (WHERE ${measured}) = 0 THEN NULL
       WHEN COUNT(${measure}) FILTER (WHERE ${measured}) = COUNT(*) FILTER (WHERE ${measured}) THEN SUM(${measure}) FILTER (WHERE ${measured})
       ELSE NULL
     END
     FROM jsonb_path_query(${sessionHistoryAttemptMapObjectSql(alias)}, '$.*') AS attempt(value)
-    WHERE jsonb_typeof(${sessionHistoryCacheEvidenceObjectSql(alias)}->'attempts') = 'object'
+    WHERE jsonb_typeof(${evidence}->'attempts') = 'object'
       AND jsonb_typeof(attempt.value) = 'object'
   )`
+  return `(CASE WHEN ${sessionHistoryCacheEvidenceSchemaVersionOneSql(evidence)} THEN ${aggregate} ELSE NULL END)`
 }
 
 function sessionHistoryAttemptMapHasMeasuredSql(alias) {
@@ -3699,7 +3737,8 @@ function sessionHistorySingletonMeasuredSql(alias) {
   const evidence = sessionHistoryCacheEvidenceObjectSql(alias)
   return `(
     ${evidence} IS NOT NULL
-    AND NOT ${sessionHistoryAttemptMapSql(alias)}
+    AND NOT ${sessionHistoryAttemptsObjectSql(alias)}
+    AND NOT ${sessionHistoryMeasuredRowExcludedSql(alias)}
     AND NOT ${sessionHistoryAttemptExcludedSql(evidence, alias, `${alias}.metadata`)}
     AND (
       (NOT jsonb_exists(${evidence}, 'completed_at') AND ${alias}.end_time IS NOT NULL)
@@ -3725,6 +3764,7 @@ function sessionHistoryHistoricalMeasuredSql(alias) {
     ${evidence} IS NULL
     AND NOT ${sessionHistoryRowTimingOnlySideChannelSql(alias)}
     AND NOT ${sessionHistoryMetadataAttemptExcludedSql(alias)}
+    AND NOT ${sessionHistoryMeasuredRowExcludedSql(alias)}
     AND (
       ${alias}.cache_read_input_tokens > 0
       OR (
@@ -3759,7 +3799,7 @@ function sessionHistoryMeasuredFieldValueSql(alias, field) {
   if (evidenceField === 'input') {
     return `(CASE
       WHEN ${sessionHistoryRowTimingOnlySideChannelSql(alias)} THEN NULL
-      WHEN ${sessionHistoryAttemptMapSql(alias)} THEN ${attemptMapValue}
+      WHEN ${sessionHistoryAttemptsObjectSql(alias)} THEN ${attemptMapValue}
       WHEN ${evidence} IS NOT NULL THEN ${singletonValue}
       WHEN ${sessionHistoryHistoricalMeasuredSql(alias)} THEN (${alias}.input_tokens)::double precision
       ELSE NULL
@@ -3768,16 +3808,16 @@ function sessionHistoryMeasuredFieldValueSql(alias, field) {
   if (evidenceField === 'cached_read') {
     return `(CASE
       WHEN ${sessionHistoryRowTimingOnlySideChannelSql(alias)} THEN NULL
-      WHEN ${sessionHistoryAttemptMapSql(alias)} THEN ${attemptMapValue}
+      WHEN ${sessionHistoryAttemptsObjectSql(alias)} THEN ${attemptMapValue}
       WHEN ${evidence} IS NOT NULL THEN ${singletonValue}
       WHEN ${evidence} IS NULL AND ${alias}.cache_read_input_tokens > 0 THEN (${alias}.cache_read_input_tokens)::double precision
-      WHEN ${sessionHistoryHistoricalConfirmedMissSql(alias)} AND NOT ${sessionHistoryMetadataAttemptExcludedSql(alias)} AND NOT ${sessionHistoryRowTimingOnlySideChannelSql(alias)} THEN 0::double precision
+      WHEN ${sessionHistoryHistoricalConfirmedMissSql(alias)} AND NOT ${sessionHistoryMetadataAttemptExcludedSql(alias)} AND NOT ${sessionHistoryMeasuredRowExcludedSql(alias)} AND NOT ${sessionHistoryRowTimingOnlySideChannelSql(alias)} THEN 0::double precision
       ELSE NULL
     END)`
   }
   return `(CASE
     WHEN ${sessionHistoryRowTimingOnlySideChannelSql(alias)} THEN NULL
-    WHEN ${sessionHistoryAttemptMapSql(alias)} THEN ${attemptMapValue}
+    WHEN ${sessionHistoryAttemptsObjectSql(alias)} THEN ${attemptMapValue}
     WHEN ${evidence} IS NOT NULL THEN ${singletonValue}
     ELSE NULL
   END)`
@@ -14036,6 +14076,7 @@ WITH filtered AS (
     SELECT
 ${usageFilteredColumnSelects.join(',\n')},
         sh.provider_cache_status,
+        sh.call_type,
         sh.metadata,
 ${referencePricingFilteredColumnSelectSql('sh')}
     FROM public.session_history sh
